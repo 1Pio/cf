@@ -29,6 +29,11 @@ use std::{
 // The library, Quick Look host, notch and pen are one application. The
 // ScreenCaptureKit application filter covers even windows opened mid-clip.
 thread_local! {static TIMER:RefCell<Option<objc2::rc::Retained<NSTimer>>>=const {RefCell::new(None)};}
+static RETRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn retry_setup() {
+    RETRY.store(true, std::sync::atomic::Ordering::Release);
+    wake_main();
+}
 fn wake_main() {
     TIMER.with(|t| {
         if let Some(timer) = t.borrow().as_ref() {
@@ -54,7 +59,10 @@ fn service(
         crate::status(root, label);
         notify(true);
     };
-    let key_check = std::env::args().nth(1).as_deref() == Some("--live-keys");
+    let key_check = matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--live-keys" | "--live-setup")
+    );
     let expires = Instant::now() + Duration::from_secs(45);
     let mut began = None;
     let mut stopped = None;
@@ -79,7 +87,7 @@ fn service(
         if settings.armed {
             "Arming…"
         } else {
-            "Off · Enable capture in Settings"
+            "Capture off"
         },
     );
     let mut failed = false;
@@ -96,7 +104,9 @@ fn service(
                     next.transcribe = false;
                     quitting |= Instant::now() >= expires;
                 }
-                if next.armed != settings.armed {
+                if RETRY.swap(false, std::sync::atomic::Ordering::AcqRel)
+                    || next.armed != settings.armed
+                {
                     failed = false
                 }
                 if next.video_days != settings.video_days
@@ -119,7 +129,7 @@ fn service(
                 quitting |= root.join("quit").exists();
                 if retiring.as_ref().is_some_and(engine::Driver::stopped) {
                     retiring = None;
-                    status(root, "Off · Enable capture in Settings");
+                    status(root, "Capture off");
                 }
                 if quitting || !settings.armed {
                     if phase == Phase::Recording
@@ -138,7 +148,7 @@ fn service(
                         }
                         if failed {
                             failed = false;
-                            status(root, "Off · Enable capture in Settings");
+                            status(root, "Capture off");
                         }
                         if quitting && retiring.is_none() {
                             return Ok(true);
@@ -298,6 +308,13 @@ fn main() -> Result<()> {
         libc::umask(0o077);
     }
     let args: Vec<_> = std::env::args().collect();
+    #[cfg(feature = "snapshots")]
+    if args.get(1).is_some_and(|v| v == "--snapshot") {
+        if args.len() != 5 {
+            bail!("--snapshot PAGE THEME NEW.png")
+        }
+        return ui::snapshot(&args[2], &args[3], &args[4]);
+    }
     if args.get(1).is_some_and(|v| v == "--exercise") {
         if args.len() != 5 {
             bail!("--exercise NEW.mp4 SECONDS hevc|h264|motion|still")
@@ -319,21 +336,25 @@ fn main() -> Result<()> {
         println!("Permissions granted");
         return Ok(());
     }
-    let root = if exercise::rehearsal() || args.get(1).is_some_and(|v| v == "--live-keys") {
-        let root = std::path::absolute(args.get(2).context("Supply a new rehearsal directory")?)?;
-        fs::create_dir(&root)?;
-        Settings {
-            armed: true,
-            transcribe: false,
-            clipboard: false,
-            ..Settings::default()
-        }
-        .save(&root)?;
-        root
-    } else {
-        PathBuf::from(std::env::var_os("HOME").context("Missing home directory")?)
-            .join("Library/Application Support/Context Frame")
-    };
+    let first_run = args.get(1).is_some_and(|v| v == "--live-setup");
+    let root =
+        if first_run || exercise::rehearsal() || args.get(1).is_some_and(|v| v == "--live-keys") {
+            let root =
+                std::path::absolute(args.get(2).context("Supply a new rehearsal directory")?)?;
+            fs::create_dir(&root)?;
+            Settings {
+                armed: !first_run,
+                setup_pending: first_run,
+                transcribe: false,
+                clipboard: false,
+                ..Settings::default()
+            }
+            .save(&root)?;
+            root
+        } else {
+            PathBuf::from(std::env::var_os("HOME").context("Missing home directory")?)
+                .join("Library/Application Support/Context Frame")
+        };
     fs::create_dir_all(&root)?;
     if args.get(1).is_some_and(|v| v == "--live-check") {
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());

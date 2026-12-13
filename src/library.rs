@@ -12,6 +12,7 @@ use std::{
 #[serde(default)]
 pub struct Settings {
     pub armed: bool,
+    pub setup_pending: bool,
     pub clipboard: bool,
     pub transcribe: bool,
     pub video_days: u32,
@@ -22,6 +23,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             armed: false,
+            setup_pending: false,
             clipboard: true,
             transcribe: true,
             video_days: 5,
@@ -77,7 +79,7 @@ fn expired(name: &str, now: u64, settings: &Settings) -> bool {
         return false;
     }
     let days = match ext {
-        "mp4" | "partial.mp4" | "incomplete.mp4" => settings.video_days,
+        "mp4" | "partial.mp4" | "incomplete.mp4" | "cleaned.mp4" => settings.video_days,
         "speech" => settings.video_days.min(settings.text_days),
         "txt" => settings.text_days,
         _ => return false,
@@ -107,12 +109,19 @@ mod tests {
         let s = Settings::default();
         let t = 1700000000000;
         let day = 86_400_000;
-        for suffix in ["mp4", "partial.mp4", "speech", "txt", "unknown"] {
+        for suffix in [
+            "mp4",
+            "partial.mp4",
+            "cleaned.mp4",
+            "speech",
+            "txt",
+            "unknown",
+        ] {
             let name = format!("{t}.{suffix}");
             assert!(!expired(&name, t + day * 5 - 1, &s));
             assert_eq!(
                 expired(&name, t + day * 5, &s),
-                matches!(suffix, "mp4" | "partial.mp4" | "speech")
+                matches!(suffix, "mp4" | "partial.mp4" | "cleaned.mp4" | "speech")
             );
             assert_eq!(expired(&name, t + day * 35, &s), suffix != "unknown");
         }

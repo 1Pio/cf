@@ -42,3 +42,6 @@ strip = true
 [profile.dev]
 debug = 0
 incremental = false
+
+[features]
+snapshots = ["rune/tooling"]

@@ -6,11 +6,11 @@ cƒ is a macOS accessory app written in Rust with a small [Rune](https://github.
 
 ## First recording
 
-1. Open cƒ, go to Settings and turn on **Keep capture ready**. Allow microphone and screen recording access. If macOS asks for a restart, quit cƒ and open it again.
+1. Open cƒ and choose **Activate cƒ**. Allow microphone and screen recording access when macOS asks. If access was denied, use **System Settings** on the welcome screen, then **Try again**. Reopen cƒ if macOS requires it. Existing installations keep their capture preference.
 2. Wait for **Ready**. Point at the display you want to record. Press **Control+F** and release both keys. The eyes beside the notch indicate recording. On other displays, look for a small black pill. Clicking it makes the eyes squint.
 3. Hold **Control** and move the pointer to draw in red. Lift to start another stroke. The whole sketch stays for three seconds after the last lift and then fades. Pressing again during the fade restores it. The ink stays anchored to the display when a page scrolls.
 4. Press **Control+F** again. A spinner confirms the request. A check means cƒ has finished the file and, by default, put its file URL on the pasteboard. Paste in an app that accepts files. An error indicator means to check the library.
-5. **Control+Shift+F** or reopening cƒ brings up recent clips, floating Quick Look, copy actions, transcripts and settings. Closing the window releases the renderer. To stop the service, use **Quit recorder** in Settings.
+5. **Control+Shift+F** or reopening cƒ brings up recent clips, floating Quick Look, copy actions, transcripts and settings. Closing the window releases the renderer. To stop the service, use **Quit cƒ** in Settings.
 
 **While armed, macOS keeps the default microphone and all active displays in use**, even between clips. This is off on first launch. Expect the system privacy indicators. The short rolling buffer lives in memory. cƒ does not save idle media. Control+F overrides other uses of that shortcut while ready. Switch off Keep capture ready to release it. The system audio track is excluded. A microphone can still hear speakers in the room.
 
@@ -28,6 +28,7 @@ The first checkpoint window closes within eight seconds of audio. Later windows 
 
 * [Streams](src/streams.rs) prepares one [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos) stream per active display and one default microphone. cƒ requires its own application identity for exclusion. It keeps up to three recent surfaces per display and roughly half a second of microphone PCM in the coordinator.
 * [Shortcuts](src/shortcuts.rs) registers the two shortcuts with Carbon. [The coordinator](src/engine.rs) selects the display under the pointer, starts on the frame visible at the key timestamp and cuts microphone packets on a 16 kHz sample grid. It delays committing the tail while capturing continues. Stop waits for audio coverage and either a subsequent image, a timestamped idle event or a matching, time-checked still. Later screen pixels are excluded. An unconfirmed tail after 1.5 seconds is marked incomplete and never automatically copied. Changing devices can interrupt a clip.
+* Microphone packets share one 16 kHz sample clock. The resampler tracks device drift gradually through its sinc phase and restarts on real interruptions. At 48 kHz, independently rounding the time of each 512-frame packet could previously drop one sample and insert silence every 32 ms. The fix leaves the AAC target unchanged at 24 kb/s.
 * [Focus](src/focus.rs) samples a 32-pixel grid. The cursor, recent clicks, high-contrast edges and small local edits preserve more detail. During broad movement it softens distant texture with smoothly interpolated weights, varies frame cadence and restores detail as movement settles. The [pen](src/ink.rs) is drawn after filtering. This is a heuristic. It cannot know which detail a viewer will care about.
 * [Encoding](src/codec.rs) uses real-time hardware HEVC, mono AAC and AVAssetWriter. The longer side is capped at 1600 pixels and capture at 30 fps. No frame reordering or post-recording transcode. cƒ budgets from actual compressed packet bytes, adjusts the target as the clip grows and requests a [rolling data-rate limit](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_dataratelimits). The encoder can also apply [spatial adaptive quantization](https://developer.apple.com/documentation/videotoolbox/kvtcompressionpropertykey_spatialadaptiveqplevel) where supported.
 
@@ -63,6 +64,6 @@ open "dist/cƒ.app"
 
 The build defaults to ad hoc signing. Set `CF_SIGN_ID` to a local signing identity for stable permission attribution across rebuilds. The build does not notarize, publish, install a login item or bundle model weights. Distributing outside a development machine needs separate signing and distribution work.
 
-`scripts/verify.sh short` runs the tests, makes a local app and checks generated clips with FFmpeg and ffprobe. Use `long` for the half-hour workloads or `speech` for a synthesized sentence and the installed model. See the [verification guide](.agents/skills/verify-cf/SKILL.md) for isolated shortcut rehearsal and explicit hardware checks.
+`scripts/verify.sh short` runs the tests, makes a local app and checks generated clips with FFmpeg and ffprobe. Use `long` for the half-hour workloads or `speech` for a synthesized sentence and the installed model. Run `scripts/verify.sh ui` for light and dark sample windows. See the [verification guide](.agents/skills/verify-cf/SKILL.md) for isolated shortcut rehearsal and explicit hardware checks.
 
 [MIT](LICENSE) covers the cƒ source. Upstream libraries, the runtime and the separately installed model retain their own licenses.

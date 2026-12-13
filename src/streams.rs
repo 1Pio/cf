@@ -181,6 +181,25 @@ fn default_mic() -> Option<String> {
     }
 }
 
+/// Non-prompting permission checks for the welcome screen. Actual requests
+/// still go through the normal streaming worker, only after activation.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Access {
+    pub microphone: bool,
+    pub screen: bool,
+}
+pub fn access() -> Access {
+    Access {
+        microphone: unsafe {
+            AVMediaTypeAudio.is_some_and(|audio| {
+                AVCaptureDevice::authorizationStatusForMediaType(audio)
+                    == AVAuthorizationStatus::Authorized
+            })
+        },
+        screen: CGPreflightScreenCaptureAccess(),
+    }
+}
+
 pub fn permissions() -> Result<(), String> {
     let allowed = unsafe {
         let audio = AVMediaTypeAudio.ok_or("Microphone capture is unavailable.")?;
@@ -801,6 +820,7 @@ const PHASES: usize = 160;
 struct Resampler {
     rate: u32,
     end_ns: u64,
+    next_output: Option<u64>,
     history: Vec<f32>,
     position: usize,
     kernel: Vec<[f32; HALF * 2]>,
@@ -831,6 +851,7 @@ impl Resampler {
         Self {
             rate,
             end_ns: 0,
+            next_output: None,
             history: vec![0.; HALF - 1],
             position: (HALF - 1) * OUT_HZ,
             kernel,
@@ -843,8 +864,20 @@ impl Resampler {
         }
         self.end_ns = ns + input.len() as u64 * 1_000_000_000 / u64::from(rate);
         let offset = self.position as i64 - (self.history.len() * OUT_HZ) as i64;
-        let first =
+        let measured =
             ns.saturating_add_signed(offset * 1_000_000_000 / (OUT_HZ as i64 * i64::from(rate)));
+        // 512 frames at 48 kHz span a fractional number of nanoseconds.
+        // Rounding every callback independently can make adjacent buffers
+        // overlap by 1 ns. A half-open cut then loses a whole sample and
+        // inserts a zero 31.25 times per second. Give continuous PCM one
+        // 16 kHz clock, also when a shortcut bisects a packet.
+        let first = self.next_output.unwrap_or(measured);
+        // Follow slow hardware clock drift by gently adjusting sinc phase.
+        // A positive error means input time is ahead. Consume slightly less
+        // input per output sample. Ignore timestamp quantization entirely.
+        let error = measured as i64 - first as i64;
+        let correction = (error.clamp(-500_000, 500_000) * i64::from(rate)) / 500_000_000;
+        let step = (i64::from(rate) - correction) as usize;
         self.history.extend_from_slice(input);
         let mut out = Vec::with_capacity(input.len() * OUT_HZ / rate as usize + 1);
         while self.position / OUT_HZ + HALF < self.history.len() {
@@ -856,11 +889,12 @@ impl Resampler {
                 .map(|(x, w)| x * w)
                 .sum();
             out.push((value * 32768.).round() as i16);
-            self.position += rate as usize;
+            self.position += step;
         }
         let discard = self.position / OUT_HZ + 1 - HALF;
         self.history.drain(..discard);
         self.position -= discard * OUT_HZ;
+        self.next_output = Some(first + out.len() as u64 * (1_000_000_000 / OUT_HZ as u64));
         (first, out)
     }
 }
@@ -1072,6 +1106,42 @@ mod tests {
                 resampler.convert(3_000_000_000, rate, &[0.; 160]).0,
                 3_000_000_000
             );
+        }
+    }
+
+    #[test]
+    fn microphone_callbacks_share_one_exact_sample_grid() {
+        let mut sampler = Resampler::default();
+        let origin = 7_000_000_000;
+        let mut next = origin;
+        // Realistic microphone packets: three callbacks span exactly 512
+        // output samples. No missing, repeated or padded values at the seams.
+        for i in 0..375u64 {
+            let t = origin + (i * 512 + 2) * 1_000_000_000 / 48_000 - 41_666;
+            let (start, samples) = sampler.convert(t, 48_000, &[0.25; 512]);
+            assert_eq!(start, next);
+            next += samples.len() as u64 * 62_500;
+            if i > 0 {
+                assert!(samples.iter().all(|s| *s == 8192));
+            }
+        }
+        assert_eq!(next, origin + 63_990 * 62_500);
+    }
+
+    #[test]
+    fn clock_drift_is_slewed_without_hiding_a_real_gap() {
+        for step in [10_665_600u64, 10_667_733] {
+            let mut sampler = Resampler::default();
+            let mut next = 1_000_000_000;
+            for i in 0..1600 {
+                let t = 1_000_000_000 + i * step;
+                let (first, out) = sampler.convert(t, 48_000, &[0.2; 512]);
+                assert_eq!(first, next);
+                next += out.len() as u64 * 62_500;
+                assert!(next.abs_diff(t + step - 660_000) < 150_000);
+            }
+            let restart = next + 9_000_000;
+            assert_eq!(sampler.convert(restart, 48_000, &[0.2; 512]).0, restart);
         }
     }
 

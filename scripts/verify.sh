@@ -13,8 +13,20 @@ case ${1:-short} in
         command -v ffprobe
         if [ -e 'dist/cƒ.app' ]; then codesign --verify --strict 'dist/cƒ.app'; fi
         exit 0 ;;
+    ui)
+        mkdir -p artifacts
+        out=$(mktemp -d "$PWD/artifacts/ui.XXXXXX")
+        cargo build --release --locked --features snapshots
+        for theme in light dark; do
+            for page in setup denied empty library settings transcript; do
+                target/release/context-frame --snapshot "$page" "$theme" "$out/$page-$theme.png"
+                test -s "$out/$page-$theme.png"
+            done
+        done
+        echo "Synthetic window snapshots in $out"
+        exit 0 ;;
     short|long|speech) ;;
-    *) echo "Usage: $0 [doctor|short|long|speech]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [doctor|short|long|speech|ui]" >&2; exit 2 ;;
 esac
 cargo test --locked --release
 scripts/build-app.sh
