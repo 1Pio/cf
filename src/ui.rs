@@ -15,13 +15,17 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
 use rune::{
     App, AppSpec, Chrome, Cx, El, Key, ScrollSpec, TextStyle, col, el, row, text,
-    tok::{self, Theme, type_},
+    tok::{self, Theme},
 };
 use rune_kit::{Button, ButtonVariant, Kit, Select, SelectOption, SelectState, Switch, glyphs};
 
 use crate::Settings;
 use rune::{Align, Color, Icon, icon};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant};
+
+mod backdrop;
+mod controls;
+mod posters;
+mod recordings;
 mod style;
 use style::*;
 mod setup;
@@ -123,6 +127,11 @@ enum Page {
 
 #[derive(Default)]
 struct State {
+    native: bool,
+    posters: posters::Posters,
+    copied: Option<i64>,
+    welcome: setup::Welcome,
+    total: u64,
     root: PathBuf,
     settings: Settings,
     page: Page,
@@ -141,7 +150,12 @@ impl State {
     fn initial(root: PathBuf) -> Self {
         let settings = Settings::load(&root);
         let first = settings.setup_pending || !root.join("settings.json").is_file();
+        let mut welcome = setup::Welcome::default();
+        if first && settings.armed {
+            welcome.step = setup::Step::Ready;
+        }
         Self {
+            welcome,
             settings,
             root,
             page: if first { Page::Setup } else { Page::Library },
@@ -155,6 +169,9 @@ impl State {
     }
     fn change(&mut self, edit: impl FnOnce(&mut Settings)) {
         let mut next = self.settings.clone();
+        if matches!(self.page, Page::Setup) {
+            next.setup_pending = true;
+        }
         edit(&mut next);
         match next.save(&self.root) {
             Ok(()) => {
@@ -166,6 +183,7 @@ impl State {
     }
 
     fn notify(&mut self, message: impl Into<String>) {
+        self.copied = None;
         self.notice = Some((message.into(), Instant::now()));
     }
 
@@ -216,6 +234,7 @@ impl State {
             .is_some_and(|(_, at)| at.elapsed().as_secs() >= 4)
         {
             self.notice = None;
+            self.copied = None;
             changed = true;
         }
         if self
@@ -251,6 +270,9 @@ impl State {
                             changed = true;
                         }
                     }
+                    let total = crate::library::total(&self.root);
+                    changed |= self.total != total;
+                    self.total = total;
                     self.clips = clips;
                 }
                 Err(_) => {
@@ -259,10 +281,12 @@ impl State {
                 }
             }
         }
+        changed |= self.posters.refresh(&self.clips);
         if matches!(self.page, Page::Setup) {
             let access = crate::streams::access();
             changed |= access != self.access;
             self.access = access;
+            changed |= self.poll_access();
             if self.settings.armed && self.status.starts_with("Ready") {
                 self.change(|p| p.setup_pending = false);
                 self.page = Page::Library;
@@ -277,159 +301,9 @@ fn button(label: &str) -> Button {
     Button::new(label).variant(ButtonVariant::Ghost)
 }
 
-fn clip_row(id: i64, clip: &Clip, t: Theme, k: &Kit) -> El {
-    let size = match clip.video_bytes {
-        Some(_) if clip.incomplete => "Incomplete".into(),
-        Some(bytes) if bytes < 1_000_000 => format!("MP4  ·  {} KB", bytes.div_ceil(1000)),
-        Some(bytes) => format!("MP4  ·  {:.1} MB", bytes as f64 / 1_000_000.),
-        None => "Transcript only".into(),
-    };
-    let when = DateTime::from_timestamp_millis(id)
-        .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S").to_string())
-        .unwrap_or_else(|| stamp(id));
-    let mut item = row()
-        .key(format!("clip-{id}"))
-        .center_y()
-        .h(64.)
-        .px(12.)
-        .gap(9.)
-        .radius(12.)
-        .hover(t.hover);
-    if clip.video_bytes.is_some() {
-        item = item.child(
-            IconButton::new(&PLAY)
-                .label("Preview recording")
-                .help("Preview with Quick Look")
-                .on_press(move |s: &mut State| s.open_video(id))
-                .build(k)
-                .key(format!("preview-{id}"))
-                .size(34., 34.)
-                .radius(17.)
-                .fill(k.c.bg_accent.alpha(0.125))
-                .color(k.c.bg_accent),
-        );
-    } else {
-        item = item.child(
-            row()
-                .size(34., 34.)
-                .center()
-                .child(icon(&glyphs::FILE_TEXT, 20.).color(t.text_secondary)),
-        );
-    }
-    item = item.child(
-        col()
-            .grow(1.)
-            .min_w(0.)
-            .gap(3.)
-            .child(
-                text(when)
-                    .font(TextStyle::new(14., 590.).features("'tnum' 1"))
-                    .color(t.text),
-            )
-            .child(
-                text(size)
-                    .font(TextStyle::new(12., 410.))
-                    .color(t.text_secondary),
-            ),
-    );
-    if clip.transcript {
-        item = item.child(
-            button("Transcript")
-                .icon(&glyphs::FILE_TEXT)
-                .on_press(move |s: &mut State| s.open_text(id))
-                .build(k)
-                .key(format!("text-{id}")),
-        );
-    }
-    if clip.video_bytes.is_some() {
-        item = item.child(
-            Button::new("Copy")
-                .icon(&glyphs::COPY)
-                .help("Copy the MP4 file")
-                .on_press(move |s: &mut State| {
-                    let path = s.video_path(id);
-                    s.notify(if path.is_file() && crate::copy_file(&path) {
-                        "Recording copied"
-                    } else {
-                        "Couldn't copy the recording."
-                    });
-                })
-                .build(k)
-                .key(format!("copy-{id}"))
-                .radius(9.)
-                .h(29.),
-        );
-    }
-    item
-}
-
-fn library(s: &State, t: Theme, k: &Kit, dark: bool) -> El {
-    if s.clips.is_empty() && !s.scan_error {
-        let empty = col()
-            .key("empty")
-            .grow(1.)
-            .center()
-            .gap(8.)
-            .child(signature(dark))
-            .child(
-                text("No recordings yet")
-                    .font(TextStyle::new(18., 620.).tracking(-0.3))
-                    .color(t.text),
-            );
-        return if s.settings.armed {
-            empty.child(
-                text("Press Control + F to start and again to save.")
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
-            )
-        } else {
-            empty.child(
-                button("Set up recording")
-                    .on_press(State::setup)
-                    .build(k)
-                    .key("setup"),
-            )
-        };
-    }
-    let mut list = scroll("library").px(18.).pb(16.);
-    if s.scan_error {
-        list = list.child(
-            text("Can't read the library. Retrying…")
-                .font(type_::BODY)
-                .color(t.text),
-        );
-    }
-    let today = Local::now().date_naive();
-    let mut day = None;
-    let mut group = surface(t);
-    for (&id, clip) in s.clips.iter().rev() {
-        let date = DateTime::from_timestamp_millis(id)
-            .unwrap()
-            .with_timezone(&Local)
-            .date_naive();
-        if day != Some(date) {
-            if day.is_some() {
-                list = list.child(group);
-            }
-            let title = match (today - date).num_days() {
-                0 => "Today".to_owned(),
-                1 => "Yesterday".to_owned(),
-                _ => date.format("%a, %b %-d, %Y").to_string(),
-            };
-            list = list.child(section(&title, t));
-            group = surface(t);
-            day = Some(date)
-        } else {
-            group = group.child(rule(t).ml(55.).mr(12.));
-        }
-        group = group.child(clip_row(id, clip, t, k));
-    }
-    list.child(group)
-}
-
 fn section(label: &str, t: Theme) -> El {
     text(label)
-        .font(TextStyle::new(12., 560.))
+        .font(sf(12., 560.))
         .color(t.text_secondary)
         .ml(4.)
         .mt(13.)
@@ -442,6 +316,7 @@ fn scroll(key: &str) -> El {
         .grow(1.)
         .min_h(0.)
         .scroll(ScrollSpec::default())
+        .scroll_fade(rune::ScrollFade::feather(20.))
 }
 
 fn transcript(id: i64, body: &str, t: Theme, k: &Kit) -> El {
@@ -458,7 +333,7 @@ fn transcript(id: i64, body: &str, t: Theme, k: &Kit) -> El {
                 .pt(14.)
                 .center_y()
                 .justify_between()
-                .child(text(stamp(id)).font(type_::TITLE).color(t.text))
+                .child(text(stamp(id)).font(sf(15., 560.)).color(t.text))
                 .child(
                     Button::new("Copy text")
                         .icon(&glyphs::COPY)
@@ -480,7 +355,7 @@ fn transcript(id: i64, body: &str, t: Theme, k: &Kit) -> El {
         .child(
             scroll("transcript").pb(16.).pt(4.).child(
                 text(body)
-                    .font(TextStyle::new(14., 415.).lh(22.))
+                    .font(sf(14., 415.).lh(22.))
                     .color(t.text)
                     .wrap_anywhere()
                     .selectable(true),
@@ -488,57 +363,69 @@ fn transcript(id: i64, body: &str, t: Theme, k: &Kit) -> El {
         )
 }
 
+const LANGUAGES: [(&str, &str); 15] = [
+    ("auto", "Automatic"),
+    ("ar", "Arabic"),
+    ("nl", "Dutch"),
+    ("en", "English"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("el", "Greek"),
+    ("it", "Italian"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("zh", "Mandarin"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("es", "Spanish"),
+    ("vi", "Vietnamese"),
+];
+
 fn preferences(s: &State, t: Theme, k: &Kit, layer: &mut Vec<El>) -> El {
     let setting = |label: &str, control| {
         row()
             .h(36.)
             .center_y()
             .justify_between()
-            .child(text(label).font(type_::BODY).color(t.text))
+            .child(text(label).font(sf(13., 400.)).color(t.text))
             .child(control)
     };
     let hint = |message: &str| {
         text(message)
-            .font(type_::LABEL.lh(17.))
+            .font(sf(12., 415.).lh(17.))
             .color(t.text_secondary)
             .wrap()
     };
-    let switch = |key: &str, label: &str, on, edit: fn(&mut Settings)| {
+    let switch = |key: &'static str, label: &str, on, edit: fn(&mut Settings)| {
         setting(
             label,
-            Switch::new(on)
-                .label(label)
-                .hide_label()
-                .on_toggle(move |s: &mut State| s.change(edit))
-                .build(k)
-                .key(key),
+            controls::toggle(key, label, on).unwrap_or_else(|| {
+                Switch::new(on)
+                    .label(label)
+                    .hide_label()
+                    .on_toggle(move |s: &mut State| s.change(edit))
+                    .build(k)
+                    .key(key)
+            }),
         )
     };
-    let options = [
-        ("auto", "Automatic"),
-        ("ar", "Arabic"),
-        ("nl", "Dutch"),
-        ("en", "English"),
-        ("fr", "French"),
-        ("de", "German"),
-        ("el", "Greek"),
-        ("it", "Italian"),
-        ("ja", "Japanese"),
-        ("ko", "Korean"),
-        ("zh", "Mandarin"),
-        ("pl", "Polish"),
-        ("pt", "Portuguese"),
-        ("es", "Spanish"),
-        ("vi", "Vietnamese"),
-    ]
-    .map(|(code, language)| SelectOption::new(code, language));
 
     let prefs = &s.settings;
-    let capture=surface(t).px(14.).pt(2.).pb(3.)
-        .child(switch("arm", "Keep capture ready", prefs.armed, |p| p.armed = !p.armed))
-        .child(hint("Keeps the mic and displays on for instant recording. Hold Control while recording to draw in red.").mb(10.))
+    let capture = surface(t)
+        .px(14.)
+        .pt(2.)
+        .pb(3.)
+        .child(switch("arm", "Keep capture ready", prefs.armed, |p| {
+            p.armed = !p.armed
+        }))
+        .child(hint("Keeps your mic and displays on for instant recording.").mb(10.))
         .child(rule(t))
-        .child(switch("clipboard", "Copy file after recording", prefs.clipboard, |p| p.clipboard = !p.clipboard));
+        .child(switch(
+            "clipboard",
+            "Copy file after recording",
+            prefs.clipboard,
+            |p| p.clipboard = !p.clipboard,
+        ));
     let mut speech = surface(t).px(14.).py(3.).child(switch(
         "speech",
         "Transcribe on this Mac",
@@ -553,64 +440,35 @@ fn preferences(s: &State, t: Theme, k: &Kit, layer: &mut Vec<El>) -> El {
         }
         speech = speech.child(rule(t)).child(setting(
             "Spoken language",
-            Select::options("language", &options)
-                .width(138.)
-                .label("Spoken language")
-                .current(Some(&prefs.language))
-                .open_state(&s.pickers[0], |s: &mut State| &mut s.pickers[0])
-                .on_choose(|s: &mut State, code, _| s.change(|p| p.language = code.to_owned()))
-                .build(k, layer),
+            controls::menu(
+                "language",
+                "Spoken language",
+                LANGUAGES
+                    .iter()
+                    .position(|(code, _)| *code == prefs.language)
+                    .unwrap_or(0) as isize,
+                || {
+                    LANGUAGES
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, name))| (i as isize, name.to_string()))
+                        .collect()
+                },
+            )
+            .unwrap_or_else(|| {
+                let options = LANGUAGES.map(|(code, language)| SelectOption::new(code, language));
+                Select::options("language", &options)
+                    .width(138.)
+                    .label("Spoken language")
+                    .current(Some(&prefs.language))
+                    .open_state(&s.pickers[0], |s: &mut State| &mut s.pickers[0])
+                    .on_choose(|s: &mut State, code, _| s.change(|p| p.language = code.to_owned()))
+                    .build(k, layer)
+            }),
         ));
     }
-    let mut storage = surface(t).px(14.).py(3.);
-    for (index, key, label, days, limit) in [
-        (1, "video-days", "Keep recordings", prefs.video_days, 90),
-        (2, "text-days", "Keep transcripts", prefs.text_days, 365),
-    ] {
-        let mut choices = vec![1, 2, 3, 5, 7, 14, 30, 35, 60, 90, 180, 365, days];
-        choices.sort_unstable();
-        choices.dedup();
-        let durations = choices
-            .into_iter()
-            .filter(|&n| n <= limit)
-            .map(|n| {
-                SelectOption::new(
-                    n.to_string(),
-                    if n == 1 {
-                        "1 day".into()
-                    } else {
-                        format!("{n} days")
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
-        if index == 2 {
-            storage = storage.child(rule(t));
-        }
-        storage = storage.child(setting(
-            label,
-            Select::options(key, &durations)
-                .width(138.)
-                .label(label)
-                .current(Some(&days.to_string()))
-                .open_state(&s.pickers[index], move |s: &mut State| {
-                    &mut s.pickers[index]
-                })
-                .on_choose(move |s: &mut State, value, _| {
-                    if let Ok(n) = value.parse() {
-                        s.change(|p| {
-                            if index == 1 {
-                                p.video_days = n
-                            } else {
-                                p.text_days = n
-                            }
-                        });
-                    }
-                })
-                .build(k, layer),
-        ));
-    }
-    scroll("settings")
+    let storage = storage(s, t, k, layer);
+    controls::viewport(scroll("settings"), true)
         .px(18.)
         .pb(14.)
         .child(section("Recording", t))
@@ -620,12 +478,12 @@ fn preferences(s: &State, t: Theme, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(section("Storage", t))
         .child(storage)
         .child(
-            hint("Shorter limits also apply to existing files. Expired items move to Trash.")
+            hint("These limits apply to existing files. Expired items move to Trash.")
                 .mx(4.)
                 .mt(7.),
         )
         .child(
-            row().mt(12.).child(
+            row().mt(5.).child(
                 button("Quit cƒ")
                     .label_with(|font, color| {
                         row()
@@ -646,161 +504,325 @@ fn preferences(s: &State, t: Theme, k: &Kit, layer: &mut Vec<El>) -> El {
         )
 }
 
+fn day_choices(days: u32, limit: u32) -> Vec<u32> {
+    let mut choices = vec![1, 2, 3, 5, 7, 14, 30, 35, 60, 90, 180, 365, days];
+    choices.retain(|&n| n <= limit);
+    choices.sort_unstable();
+    choices.dedup();
+    choices
+}
+fn day_label(days: u32) -> String {
+    if days == 1 {
+        "1 day".into()
+    } else {
+        format!("{days} days")
+    }
+}
+
+fn storage(s: &State, t: Theme, k: &Kit, layer: &mut Vec<El>) -> El {
+    let prefs = &s.settings;
+    let setup = matches!(s.page, Page::Setup);
+    let setting = |label: &str, control| {
+        row()
+            .h(if setup { 48. } else { 36. })
+            .center_y()
+            .justify_between()
+            .child(
+                text(label)
+                    .font(if setup { sf(14., 455.) } else { sf(13., 400.) })
+                    .color(t.text),
+            )
+            .child(control)
+    };
+    let mut storage = surface(t)
+        .px(if setup { 16. } else { 14. })
+        .py(if setup { 0. } else { 3. });
+    for (index, key, label, days, limit) in [
+        (1, "video-days", "Keep recordings", prefs.video_days, 90),
+        (2, "text-days", "Keep transcripts", prefs.text_days, 365),
+    ] {
+        if index == 2 {
+            storage = storage.child(rule(t));
+        }
+        storage = storage.child(setting(
+            label,
+            controls::menu(key, label, days as isize, || {
+                day_choices(days, limit)
+                    .into_iter()
+                    .map(|d| (d as isize, day_label(d)))
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                let durations = day_choices(days, limit)
+                    .into_iter()
+                    .map(|n| SelectOption::new(n.to_string(), day_label(n)))
+                    .collect::<Vec<_>>();
+                Select::options(key, &durations)
+                    .width(138.)
+                    .label(label)
+                    .current(Some(&days.to_string()))
+                    .open_state(&s.pickers[index], move |s: &mut State| {
+                        &mut s.pickers[index]
+                    })
+                    .on_choose(move |s: &mut State, value, _| {
+                        if let Ok(n) = value.parse() {
+                            s.change(|p| {
+                                if index == 1 {
+                                    p.video_days = n
+                                } else {
+                                    p.text_days = n
+                                }
+                            });
+                        }
+                    })
+                    .build(k, layer)
+            }),
+        ));
+    }
+    storage
+}
+
+const PAGE_TRAVEL: f32 = 12.;
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    controls::finish(render(s, cx))
+}
+
+fn render(s: &State, cx: &mut Cx<State>) -> El {
+    let (width, height) = cx.window_size();
     let dark = cx.system_dark();
-    let t = tok::theme(dark);
+    let mut t = tok::theme(dark);
     let mut k = Kit::neutral(dark);
+    let ty = &mut k.ty;
+    for face in [
+        &mut ty.ui,
+        &mut ty.ui_medium,
+        &mut ty.ui_compact,
+        &mut ty.small,
+        &mut ty.small_medium,
+        &mut ty.body,
+        &mut ty.body_medium,
+        &mut ty.text_small,
+        &mut ty.text_small_medium,
+        &mut ty.text_xsmall,
+        &mut ty.text_xsmall_medium,
+    ] {
+        face.family = SYSTEM;
+    }
     if !dark {
         k.c.layer_04 = rune::oklch(0.66, 0.008, 265.);
     }
+    t.text = if dark {
+        Color::WHITE.alpha(0.963)
+    } else {
+        rune::oklch(0.198, 0.01, 262.)
+    };
+    t.text_secondary = t.text.alpha(if cx.system_increased_contrast() {
+        0.94
+    } else if dark {
+        0.69
+    } else {
+        0.66
+    });
+    t.card = if dark {
+        rune::oklch(0.346, 0.005, 252.)
+    } else {
+        Color::WHITE
+    };
     k.c.bg_icon_button_contrast = accent();
     k.c.submit_fg = Color::WHITE;
     let mut layer = Vec::new();
+    cx.tab_into_view();
+    cx.focus_into_popovers();
     let welcome = matches!(s.page, Page::Setup);
-    let nav = match s.page {
-        Page::Library => IconButton::new(&SLIDERS)
-            .label("Settings")
-            .help("Settings")
-            .control_size(ControlSize::Large)
-            .variant(IconButtonVariant::Neutral)
-            .on_press(|s: &mut State| s.page = Page::Settings)
-            .build(&k)
-            .radius(15.)
-            .key("navigate"),
-        Page::Setup => el(),
-        _ => button("Library")
-            .icon(&glyphs::CHEVRON_LEFT)
-            .on_press(|s: &mut State| s.page = Page::Library)
-            .build(&k)
-            .key("navigate"),
-    };
-    let top = if dark {
-        rune::oklch(0.289, 0.016, 261.)
-    } else {
-        rune::oklch(0.981, 0.008, 257.)
-    };
-    let base = if dark {
-        rune::oklch(0.23, 0.007, 265.)
-    } else {
-        rune::oklch(0.951, 0.006, 267.)
-    };
-    let bar = row()
-        .h(49.)
-        .center_y()
-        .px(14.)
-        .child(el().w(90.).h_full().window_drag())
-        .child(
-            row()
-                .grow(1.)
-                .h_full()
-                .center()
-                .window_drag()
-                .child(wordmark(t)),
-        )
-        .child(row().w(90.).center_y().justify_end().child(nav));
-    let mut root = col()
-        .key("window")
-        .role("window")
-        .gradient(top, base)
-        .child(bar);
+    let mut bar = row().h(52.).center().window_drag();
     if welcome {
-        return root.child(setup::view(s, t, &k, dark, cx.window_size().1));
+        bar = bar
+            .child(el().w(0.).grow(1.).pl(16.))
+            .child(wordmark(t))
+            .child(
+                row()
+                    .grow(1.)
+                    .w(0.)
+                    .pr(16.)
+                    .justify_end()
+                    .center_y()
+                    .child(setup::navigation(s, t)),
+            );
+    } else {
+        bar = bar.child(wordmark(t));
     }
-    let (title, content) = match &s.page {
+    let mut root = col().key("window").role("window");
+    // Headless rendering, the first frame and hosts without native materials.
+    if !s.native || cx.system_reduced_transparency() {
+        root = if dark {
+            root.gradient(
+                rune::oklch(0.107, 0.004, 259.),
+                rune::oklch(0.319, 0.007, 259.),
+            )
+        } else {
+            root.gradient(Color::WHITE, rune::oklch(0.938, 0.012, 258.))
+        };
+    }
+    root = root.child(bar);
+    if welcome {
+        return controls::viewport(root, false)
+            .child(
+                setup::view(s, t, &k, width, height, &mut layer)
+                    .key("welcome-panel")
+                    .transition(swap(-12.)),
+            )
+            .children(layer);
+    }
+    let (name, heading, content) = match &s.page {
         Page::Setup => unreachable!(),
-        Page::Library => ("Recordings", library(s, t, &k, dark)),
-        Page::Settings => ("Settings", preferences(s, t, &k, &mut layer)),
-        Page::Transcript(id, body) => ("Transcript", transcript(*id, body, t, &k)),
+        Page::Library => (
+            "collection",
+            recordings::total(s, t),
+            recordings::view(s, t, dark, width),
+        ),
+        Page::Settings => (
+            "preferences",
+            title("Settings", t),
+            preferences(s, t, &k, &mut layer),
+        ),
+        Page::Transcript(id, body) => (
+            "words",
+            title("Transcript", t),
+            transcript(*id, body, t, &k),
+        ),
     };
+    let library = matches!(s.page, Page::Library);
     let status = s.status.trim();
     let message = status.split(" · ").next().unwrap_or(status);
     let (label, dot) = match message {
         "Ready" if status.ends_with("Synthetic input only") => {
             ("Synthetic input only", tok::accent(4, dark))
         }
-        "Ready" => ("Ready", tok::accent(4, dark)),
+        "Ready" => ("Ready", rune::oklch(0.733, 0.182, 151.)),
         "Recording" | "Error" => (message, rune::oklch(0.655, 0.215, 27.)),
         _ if !s.settings.armed => ("Off", t.text_secondary),
         _ if message.starts_with("Saving") => ("Saving…", tok::accent(3, dark)),
         _ => ("Preparing…", tok::accent(3, dark)),
     };
-    let mut heading = row()
-        .h(40.)
+    let mut head = row()
+        .h(35.)
         .center_y()
-        .px(20.)
+        .px(22.)
         .gap(7.)
-        .child(
-            text(title)
-                .font(TextStyle::new(23., 665.).tracking(-0.48))
-                .color(t.text),
-        )
+        .child(heading)
         .child(el().grow(1.));
-    if !s.settings.armed && matches!(s.page, Page::Library) && !s.clips.is_empty() {
-        heading = heading.child(
-            Button::new("Activate")
-                .on_press(State::setup)
-                .build(&k)
+    if !s.settings.armed && library && !s.clips.is_empty() {
+        head = head.child(
+            plain_action("Set up recording", t)
+                .on_press(State::begin_setup)
                 .key("setup"),
         );
     } else {
-        heading = heading.child(
+        head = head.child(
             row()
                 .key("status")
-                .gap(7.)
+                .gap(6.)
                 .center_y()
                 .help(status)
-                .child(el().size(7., 7.).radius(4.).fill(dot).a11y_hidden())
+                .child(el().size(7., 7.).radius(3.5).fill(dot).a11y_hidden())
                 .child(
                     text(label)
-                        .font(TextStyle::new(12., 500.))
+                        .font(sf(12., 475.))
                         .color(t.text_secondary)
                         .live_region(rune::LiveRegion::Polite),
                 ),
         );
     }
-    root = root.child(heading);
+    let mut page = col()
+        .min_h(0.)
+        .grow(1.)
+        .key(name)
+        .transition(swap(if library { -PAGE_TRAVEL } else { PAGE_TRAVEL }))
+        .child(head);
     if status.starts_with("Error") {
-        root = root.child(
+        page = page.child(
             text(status.trim_start_matches("Error · "))
-                .font(type_::LABEL.lh(16.))
+                .font(sf(12., 415.).lh(16.))
                 .wrap_anywhere()
-                .mx(20.)
+                .mx(22.)
                 .color(t.text)
                 .help(status)
                 .live_region(rune::LiveRegion::Assertive),
         );
     }
-    let hint = |labels: &[&str], action: &str| {
-        row().gap(7.).center_y().child(keys(labels, t)).child(
-            text(action)
-                .font(TextStyle::new(12., 430.))
-                .color(t.text_secondary),
-        )
-    };
-    let footer = row().h(44.).center_y().px(18.);
-    let footer = if let Some((message, _)) = &s.notice {
-        footer.child(
-            text(message)
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap_anywhere()
-                .max_lines(2)
-                .help(message)
-                .live_region(rune::LiveRegion::Polite),
-        )
+    let native_nav = if library {
+        controls::action("settings-button", "Settings", 104., 34., false)
     } else {
-        footer
-            .justify_between()
-            .child(hint(&["Ctrl", "F"], "Start / stop"))
-            .child(hint(&["Ctrl", "Shift", "F"], "Library"))
+        controls::action("library-button", "Recordings", 118., 34., false)
     };
-    if matches!(s.page, Page::Settings) && s.notice.is_none() {
-        return root.child(content).children(layer);
-    }
-    root.child(content)
-        .child(rule(t))
+    let nav = native_nav
+        .unwrap_or_else(|| {
+            if library {
+                glass(t, 34.)
+                    .px(14.)
+                    .gap(6.)
+                    .child(icon(&SLIDERS, 16.).color(t.text))
+                    .child(text("Settings").font(sf(13., 505.)).color(t.text))
+                    .label("Settings")
+                    .help("Settings (⌘,)")
+                    .on_press(|s: &mut State| s.page = Page::Settings)
+            } else {
+                glass(t, 34.)
+                    .px(14.)
+                    .gap(5.)
+                    .child(icon(&glyphs::CHEVRON_LEFT, 15.).color(t.text))
+                    .child(text("Recordings").font(sf(13., 505.)).color(t.text))
+                    .label("Back to recordings")
+                    .on_press(|s: &mut State| s.page = Page::Library)
+            }
+        })
+        .key("navigate");
+    let hint = if let Some((message, _)) = &s.notice {
+        row()
+            .grow(1.)
+            .min_w(0.)
+            .center_y()
+            .gap(6.)
+            .key("notice")
+            .transition(swap(-5.))
+            .child(
+                text(message)
+                    .font(sf(13., 400.))
+                    .color(t.text)
+                    .wrap_anywhere()
+                    .max_lines(2)
+                    .help(message)
+                    .live_region(rune::LiveRegion::Polite),
+            )
+    } else {
+        row()
+            .center_y()
+            .gap(7.)
+            .key("shortcut")
+            .help("Control + Shift + F opens your recordings")
+            .child(keys(&["control", "F"], t))
+            .child(
+                text("Start / stop")
+                    .font(sf(12.5, 465.))
+                    .color(t.text_secondary),
+            )
+    };
+    let footer = row()
+        .h(58.)
+        .gap(12.)
+        .center_y()
+        .px(20.)
+        .justify_between()
+        .child(hint)
+        .child(nav);
+    root.child(page.child(content))
         .child(footer)
         .children(layer)
+}
+
+fn title(label: &str, t: Theme) -> El {
+    text(label).font(sf(21., 600.).tracking(-0.4)).color(t.text)
 }
 
 pub fn run(root: PathBuf, mut check: Option<PathBuf>) {
@@ -810,6 +832,13 @@ pub fn run(root: PathBuf, mut check: Option<PathBuf>) {
         on_key: Some(|s: &mut State, event, tx| {
             match event.key {
                 Key::Command(',') if !matches!(s.page, Page::Setup) => s.page = Page::Settings,
+                Key::Escape
+                    if matches!(s.page, Page::Setup)
+                        && s.welcome.step != setup::Step::Access
+                        && !s.settings.armed =>
+                {
+                    s.back()
+                }
                 Key::Escape if matches!(s.page, Page::Setup) => tx.close_window(),
                 Key::Escape if !matches!(s.page, Page::Library) => s.page = Page::Library,
                 Key::Command('w') | Key::Escape => tx.close_window(),
@@ -817,7 +846,7 @@ pub fn run(root: PathBuf, mut check: Option<PathBuf>) {
             }
             true
         }),
-        ..AppSpec::new(BRAND, (480., 562.), State::default, view)
+        ..AppSpec::new(BRAND, (462., 566.), State::default, view)
     })
     .init(move || State::initial(root))
     .args([])
@@ -829,19 +858,32 @@ pub fn run(root: PathBuf, mut check: Option<PathBuf>) {
         true
     })
     .on_close(|s, _| {
+        controls::close();
+        s.native = false;
+        s.posters.clear();
         if let Some(panel) = s.panel.take() {
             panel.close();
         }
     })
+    .window_options(rune::WindowOptions {
+        transparent: true,
+        min_size: Some((420., 400.)),
+        ..Default::default()
+    })
     .chrome(Chrome {
-        traffic_lights: Some((16., 17.)),
+        traffic_lights: Some((16., 19.)),
         drag_regions: true,
         ..Chrome::DEFAULT
     });
     // An accessory window opens inactive. The explicit library shortcut
     // should bring it forward even when another application has focus.
     let handle = app.handle();
-    app.on_ready(move |_| {
+    app.on_ready(move |window| {
+        let native = backdrop::install(window, &handle);
+        handle.update_if(move |s, _| {
+            s.native = native;
+            true
+        });
         handle.focus();
         if let Some(video) = check.take() {
             setup = None;
@@ -949,12 +991,28 @@ pub fn snapshot(page: &str, theme: &str, path: &str) -> anyhow::Result<()> {
             state.status = "Capture off".into();
             Page::Setup
         }
+        "options" | "ready" => {
+            state.settings.armed = false;
+            state.welcome.step = if page == "ready" {
+                setup::Step::Ready
+            } else {
+                setup::Step::Options
+            };
+            state.access = crate::streams::Access {
+                microphone: true,
+                screen: true,
+            };
+            Page::Setup
+        }
         "denied" => {
+            state.settings.armed = false;
+            state.welcome.denied = true;
             state.access.microphone = true;
             state.status = "Error · Screen Recording".into();
             Page::Setup
         }
         "library" => {
+            state.total = 134;
             let now = crate::library::now_ms() as i64;
             for (i, age) in [0, 240000, 810000, 90_000_000, 94_000_000, 860_000_000]
                 .into_iter()
@@ -979,7 +1037,7 @@ pub fn snapshot(page: &str, theme: &str, path: &str) -> anyhow::Result<()> {
         ),
         _ => anyhow::bail!("Unknown fixture"),
     };
-    App::new(AppSpec::new(BRAND, (480., 562.), State::default, view))
+    App::new(AppSpec::new(BRAND, (462., 566.), State::default, view))
         .init(move || state)
         .args(["--snap", path, "--theme", theme, "--scale", "2"].map(String::from))
         .run();
@@ -999,13 +1057,61 @@ mod tests {
     }
 
     #[test]
+    fn setup_heading_and_primary_action_stay_in_place() {
+        for size in [(420., 400.), (462., 566.), (720., 840.)] {
+            for reduce in [false, true] {
+                let state = State {
+                    page: Page::Setup,
+                    access: crate::streams::Access {
+                        screen: true,
+                        microphone: true,
+                    },
+                    ..Default::default()
+                };
+                let mut rt = Runtime::new(state, view, size, Env::new(true, 2.));
+                rt.set_system_reduced_motion(reduce);
+                rt.set_system_reduced_transparency(reduce);
+                rt.frame(0.);
+                let title = rt.presented("setup-heading").unwrap().0;
+                let button = rt.presented("continue").unwrap().0;
+                for key in ["continue", "continue", "previous", "previous"] {
+                    click(&mut rt, key);
+                    for _ in 0..22 {
+                        rt.frame(0.016);
+                        let rect = rt.presented("setup-heading").unwrap().0;
+                        assert_eq!(title, rect);
+                        assert!(rt.find("mascot").is_none());
+                        let active = if rt.state.welcome.step == setup::Step::Ready {
+                            "activate"
+                        } else {
+                            "continue"
+                        };
+                        let current = rt.presented(active).unwrap().0;
+                        assert!(
+                            (button[1] - current[1]).abs() < 1.,
+                            "{button:?} vs {current:?}"
+                        );
+                    }
+                    if rt.state.welcome.step == setup::Step::Options {
+                        let body = rt.presented("options").unwrap().0;
+                        assert!(
+                            body[1] + body[3] < button[1] - 15.,
+                            "{body:?} vs {button:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn setup_opens_welcome_without_arming() {
         let mut rt = Runtime::new(State::default(), view, (420., 400.), Env::new(false, 2.));
         rt.frame(0.);
         click(&mut rt, "setup");
-        assert!(rt.find("activate").is_some());
+        assert!(rt.find("continue").is_some());
         assert!(!rt.state.settings.armed);
-        let ([_, top, _, height], _) = rt.presented("activate").unwrap();
+        let ([_, top, _, height], _) = rt.presented("continue").unwrap();
         assert!(top > 0. && top + height <= 400., "{top} + {height}");
         click(&mut rt, "skip-setup");
         assert!(rt.find("setup").is_some());
@@ -1022,8 +1128,19 @@ mod tests {
         let state = State::initial(root.clone());
         assert!(matches!(state.page, Page::Setup));
         assert!(!root.join("settings.json").exists());
-        let mut rt = Runtime::new(state, view, (480., 562.), Env::new(true, 2.));
+        let mut rt = Runtime::new(state, view, (462., 566.), Env::new(true, 2.));
         rt.frame(0.);
+        rt.state.access = crate::streams::Access {
+            microphone: true,
+            screen: true,
+        };
+        click(&mut rt, "continue");
+        assert_eq!(rt.state.welcome.step as u8, 1);
+        assert!(!rt.state.settings.armed);
+        click(&mut rt, "previous");
+        click(&mut rt, "continue");
+        click(&mut rt, "continue");
+        assert!(!rt.state.settings.armed);
         click(&mut rt, "activate");
         let pending = Settings::load(&root);
         assert!(pending.armed && pending.setup_pending);
@@ -1061,6 +1178,45 @@ mod tests {
         });
         rt.frame(0.);
         assert!(!rt.state.pickers[0].is_open());
+    }
+
+    #[test]
+    fn list_fade_tracks_hidden_content_at_both_edges() {
+        // Use a flat stripe through the library viewport so we can measure
+        // the mask independently of clip art, text antialiasing and theme.
+        fn sample(count: i32) -> Runtime<i32> {
+            let mut runtime = Runtime::new(
+                count,
+                |&count, _| {
+                    recordings::viewport().child(el().h(count as f32 * 65.).fill(Color::WHITE))
+                },
+                (320., 260.),
+                Env::new(true, 1.),
+            );
+            runtime.frame(0.);
+            runtime
+        }
+        fn edges(rt: &mut Runtime<i32>, dy: f32) -> (u8, u8) {
+            rt.wheel(120., 120., dy);
+            for _ in 0..60 {
+                rt.frame(1. / 60.);
+            }
+            let pix = rt.capture_subtree_pixels("library").unwrap();
+            let (w, h) = pix.size();
+            let bytes = pix.rgba();
+            let at = |y| bytes[((y * w + w / 2) * 4 + 3) as usize];
+            (at(2), at(h - 3))
+        }
+        let mut rt = sample(12);
+        let start = edges(&mut rt, 0.);
+        let middle = edges(&mut rt, -150.);
+        let end = edges(&mut rt, -1200.);
+        let short = edges(&mut sample(4), 0.);
+
+        assert!(start.0 > 245 && start.1 < 35);
+        assert!(middle.0 < 35 && middle.1 < 35);
+        assert!(end.0 < 35 && end.1 > 245);
+        assert!(short.0 > 245 && short.1 > 245);
     }
 
     #[test]

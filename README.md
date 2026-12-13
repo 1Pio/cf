@@ -6,7 +6,7 @@ cƒ is a macOS accessory app written in Rust with a small [Rune](https://github.
 
 ## First recording
 
-1. Open cƒ and choose **Activate cƒ**. Allow microphone and screen recording access when macOS asks. If access was denied, use **System Settings** on the welcome screen, then **Try again**. Reopen cƒ if macOS requires it. Existing installations keep their capture preference.
+1. Open cƒ and choose **Allow access**. Approve the microphone and screen recording prompts. Review automatic copying and retention, then choose **Next** and **Activate**. If access was denied, use **System Settings** on the welcome screen, then **Try again**. Reopen cƒ if macOS requires it. Existing installations keep their capture preference.
 2. Wait for **Ready**. Point at the display you want to record. Press **Control+F** and release both keys. The eyes beside the notch indicate recording. On other displays, look for a small black pill. Clicking it makes the eyes squint.
 3. Hold **Control** and move the pointer to draw in red. Lift to start another stroke. The whole sketch stays for three seconds after the last lift and then fades. Pressing again during the fade restores it. The ink stays anchored to the display when a page scrolls.
 4. Press **Control+F** again. A spinner confirms the request. A check means cƒ has finished the file and, by default, put its file URL on the pasteboard. Paste in an app that accepts files. An error indicator means to check the library.
@@ -17,6 +17,8 @@ cƒ is a macOS accessory app written in Rust with a small [Rune](https://github.
 ## Local data
 
 The private library is in `~/Library/Application Support/Context Frame`. Clips contain your chosen display, its cursor, annotations and microphone. Other applications and notifications on that display can appear. ScreenCaptureKit excludes cƒ as an application, including its library, floating preview and notch panel. The pen is composited separately. Nothing in the recorder sends the result anywhere. Other apps or OS features can read or sync the pasteboard. Review sensitive clips before sharing.
+
+The library loads small previews into memory for visible recordings and releases them when you close the window. The lifetime total in `recordings.json` stores just a count and the latest timestamp. It starts with distinct recordings still represented by a video or transcript and survives cleanup.
 
 By default, media moves to the system Trash after five days and transcript text after 35 days. Cleanup runs at launch, hourly while running and after retention changes. This also affects existing clips. Emptying Trash, copies outside the library and remote recipients are outside cƒ's control.
 

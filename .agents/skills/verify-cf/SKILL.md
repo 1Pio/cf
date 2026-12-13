@@ -13,7 +13,7 @@ Run from the repository root. Use a Mac with Xcode, Rust, FFmpeg and a hardware 
 | Timing and pen | `scripts/verify.sh short` | Release tests, MP4 decode and track times. The generated box and arrow fade between 4.8 and 5.22 s |
 | Attachment budget | `scripts/verify.sh long` | Each mixed and continuous synthetic file decodes under 50,000,000 bytes with both tracks at zero and 1800 seconds |
 | Speech | `scripts/verify.sh speech` | A generated phrase about a blue button, written via the local journal. Requires the optional model installed beforehand |
-| Light and dark windows | `scripts/verify.sh ui` | Generated setup, permission recovery, empty, populated, settings and transcript views with the cƒ mark. Tooling is excluded from the normal app |
+| Light and dark windows | `scripts/verify.sh ui` | Generated access, permission recovery, preferences, activation, empty, populated, settings and transcript views with the cƒ mark. Tooling is excluded from the normal app |
 | First launch | Isolated setup check below | Activation requires a press and waits for the recorder |
 | Shortcut and library | Rehearsal below | Ready, Recording, Saving and Ready again, plus a playable checkerboard |
 | Self-exclusion | Window check below | A private pasteboard URL, an accessory app and excluded windows before and after reopening |
@@ -21,7 +21,7 @@ Run from the repository root. Use a Mac with Xcode, Rust, FFmpeg and a hardware 
 
 ## Isolated setup check
 
-With permission to open the real microphone and display streams, quit any existing cƒ process, create the parent `artifacts` directory and run `open -n "dist/cƒ.app" --args --live-setup "$PWD/artifacts/welcome-$(date +%s)"`. This uses a fresh library with automatic copy and transcription disabled. OS permissions still belong to the app. Do not reset them. Verify the welcome page comes first, **Not now** leaves capture off, and **Set up recording** returns to the welcome screen. Choose **Activate cƒ** and grant any required access. Verify the library only appears after readiness. The check exits after 45 seconds. It does not save a clip unless you also use the recording shortcut. Follow the live check cleanup below if you do. Verify an already configured library still opens directly with its prior preferences.
+With permission to open the real microphone and display streams, quit any existing cƒ process, create the parent `artifacts` directory and run `open -n "dist/cƒ.app" --args --live-setup "$PWD/artifacts/welcome-$(date +%s)"`. This uses a fresh library with automatic copy and transcription disabled. OS permissions still belong to the app. Do not reset them. Verify the welcome page comes first, **Not now** leaves capture off, and **Set up recording** returns to the welcome screen. Grant the requested access, check the native switch and both menus, and go back and forward. Titles and primary actions should stay level. Choose **Activate** and verify that the library appears after readiness. The setup check exits after 120 seconds. It does not save a clip unless you also use the recording shortcut. Follow the live check cleanup below if you do. Verify an already configured library still opens directly with its prior preferences.
 
 ## Rehearsal
 
@@ -32,7 +32,7 @@ mkdir -p artifacts
 open -n "dist/cƒ.app" --args --rehearse "$PWD/artifacts/keys-$(date +%s)"
 ```
 
-Confirm **Synthetic input only**. This path supplies a generated checkerboard and tone without opening the camera, microphone or display streams. It still samples pointer position and Control for annotations. It disables clipboard delivery and transcription initially. Press Ctrl+F. Release Control, then hold it again and move the pointer. Lift and resume during the fade. Check that separate strokes return together, without a connecting line, and the eyes only squint on click. Stop with Ctrl+F. Select the circular play button to open Quick Look and check the pen over the grid. Close the library and reopen with Ctrl+Shift+F. Quit via Settings. Check the new MP4 using `ffprobe -v error -show_streams FILE`. A physical shortcut pressed with another app in front is a separate check from input delivered to the cƒ window.
+Confirm **Synthetic input only**. This path supplies a generated checkerboard and tone without opening the camera, microphone or display streams. It still samples pointer position and Control for annotations. It disables clipboard delivery and transcription initially. Press Ctrl+F. Release Control, then hold it again and move the pointer. Lift and resume during the fade. Check that separate strokes return together, without a connecting line, and the eyes only squint on click. Stop with Ctrl+F. Check the total after each finished clip. With enough clips to scroll, check that only edges with more content fade. Select the circular play button to open Quick Look and check the pen over the grid. Close the library and reopen with Ctrl+Shift+F. Quit via Settings. Check the new MP4 using `ffprobe -v error -show_streams FILE`. A physical shortcut pressed with another app in front is a separate check from input delivered to the cƒ window.
 
 ## Window check
 

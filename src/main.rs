@@ -63,7 +63,14 @@ fn service(
         std::env::args().nth(1).as_deref(),
         Some("--live-keys" | "--live-setup")
     );
-    let expires = Instant::now() + Duration::from_secs(45);
+    let expires = Instant::now()
+        + Duration::from_secs(
+            if std::env::args().nth(1).as_deref() == Some("--live-setup") {
+                120
+            } else {
+                45
+            },
+        );
     let mut began = None;
     let mut stopped = None;
     let mut keys = shortcuts::Keys::new()?;
@@ -80,6 +87,10 @@ fn service(
 
     let mut poll = Instant::now() - Duration::from_secs(1);
     let mut prune = Instant::now();
+    // A damaged or unwritable counter must never disable capture or retention.
+    let mut recordings = library::Recordings::open(root)
+        .inspect_err(|e| eprintln!("Recording count unavailable: {e}"))
+        .ok();
     library::prune(root, &settings)?;
     transcribe::start(root.to_owned());
     status(
@@ -113,6 +124,11 @@ fn service(
                     || next.text_days != settings.text_days
                     || prune.elapsed().as_secs() > 3600
                 {
+                    if let Some(records) = &mut recordings
+                        && let Err(e) = records.flush(root)
+                    {
+                        eprintln!("Could not save recording count: {e}");
+                    }
                     if let Err(e) = library::prune(root, &next) {
                         status(
                             root,
@@ -204,6 +220,11 @@ fn service(
                         }
                         let complete = !path.to_string_lossy().ends_with(".incomplete.mp4");
                         let copied = complete && settings.clipboard && copy_file(&path);
+                        if let Some(records) = &mut recordings
+                            && let Err(e) = records.published(root, &path)
+                        {
+                            eprintln!("Could not save recording count: {e}");
+                        }
                         let issue = warning.or_else(|| {
                             (settings.clipboard && !copied)
                                 .then(|| "Saved, but clipboard unavailable".into())

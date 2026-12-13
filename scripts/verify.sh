@@ -18,7 +18,7 @@ case ${1:-short} in
         out=$(mktemp -d "$PWD/artifacts/ui.XXXXXX")
         cargo build --release --locked --features snapshots
         for theme in light dark; do
-            for page in setup denied empty library settings transcript; do
+            for page in setup denied options ready empty library settings transcript; do
                 target/release/context-frame --snapshot "$page" "$theme" "$out/$page-$theme.png"
                 test -s "$out/$page-$theme.png"
             done

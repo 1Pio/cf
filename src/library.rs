@@ -3,6 +3,7 @@ use objc2_app_kit::NSPasteboard;
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -71,20 +72,110 @@ pub fn write_file(path: &Path, board: &NSPasteboard) -> bool {
     board.writeObjects(&files)
 }
 
+fn recording_name(name: &str) -> Option<(u64, &str)> {
+    let (stem, ext) = name.split_once('.')?;
+    if stem.len() != 13 || !stem.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((stem.parse().ok()?, ext))
+}
+
+const COUNTER: &str = "recordings.json";
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Recordings {
+    count: u64,
+    latest: u64,
+    #[serde(skip)]
+    dirty: bool,
+}
+
+pub fn total(root: &Path) -> u64 {
+    Recordings::load(root).ok().flatten().map_or(0, |r| r.count)
+}
+
+impl Recordings {
+    fn load(root: &Path) -> io::Result<Option<Self>> {
+        match fs::read(root.join(COUNTER)) {
+            // Damaged metadata must not prevent recording or retention.
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    // Run once under the recorder lock, before retention can remove evidence.
+    // After migration only a final MP4 proves a publish interrupted before save.
+    pub fn open(root: &Path) -> io::Result<Self> {
+        let saved = Self::load(root)?;
+        let seed = saved.is_none();
+        let mut records = saved.unwrap_or_default();
+        let mut videos = BTreeSet::new();
+        let mut text = BTreeSet::new();
+        let mut interrupted = BTreeSet::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((id, ext)) = name.to_str().and_then(recording_name) else {
+                continue;
+            };
+            if id <= records.latest || !entry.file_type()?.is_file() {
+                continue;
+            }
+            match ext {
+                "mp4" => videos.insert(id),
+                "txt" if seed => text.insert(id),
+                "partial.mp4" | "incomplete.mp4" if seed => interrupted.insert(id),
+                _ => continue,
+            };
+        }
+        // Checkpoints can produce text even for a clip that never completed.
+        videos.extend(text.difference(&interrupted));
+        if let Some(&latest) = videos.last() {
+            records.latest = latest;
+            records.count = records.count.saturating_add(videos.len() as u64);
+        }
+        records.dirty = seed || !videos.is_empty();
+        records.flush(root)?;
+        Ok(records)
+    }
+
+    pub fn published(&mut self, root: &Path, path: &Path) -> io::Result<()> {
+        if let Some((id, "mp4")) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(recording_name)
+            && id != self.latest
+        {
+            // The engine sends one notice per publication. A clock adjustment
+            // can put a newly recorded clip before the recovery watermark.
+            self.latest = self.latest.max(id);
+            self.count = self.count.saturating_add(1);
+            self.dirty = true;
+        }
+        self.flush(root)
+    }
+
+    pub fn flush(&mut self, root: &Path) -> io::Result<()> {
+        if self.dirty {
+            atomic(root, COUNTER, &serde_json::to_vec(self)?)?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+}
+
 fn expired(name: &str, now: u64, settings: &Settings) -> bool {
-    let Some((stem, ext)) = name.split_once('.') else {
+    let Some((id, ext)) = recording_name(name) else {
         return false;
     };
-    if stem.len() != 13 || !stem.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
     let days = match ext {
         "mp4" | "partial.mp4" | "incomplete.mp4" | "cleaned.mp4" => settings.video_days,
         "speech" => settings.video_days.min(settings.text_days),
         "txt" => settings.text_days,
         _ => return false,
     };
-    now.saturating_sub(stem.parse().unwrap()) >= days as u64 * 86_400_000
+    now.saturating_sub(id) >= days as u64 * 86_400_000
 }
 pub fn prune(root: &Path, s: &Settings) -> io::Result<()> {
     let now = now_ms();
@@ -104,6 +195,57 @@ pub fn prune(root: &Path, s: &Settings) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifetime_total_survives_retention_and_interrupted_publication() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("cf-count-{}-{}", std::process::id(), now_ms()));
+        fs::create_dir(&root)?;
+        for name in [
+            "1700000000001.mp4",
+            "1700000000001.txt",
+            "1700000000002.txt",
+            "1700000000003.cleaned.mp4",
+            "1700000000004.partial.mp4",
+            "1700000000004.txt",
+            "1700000000005.incomplete.mp4",
+            "1700000000005.txt",
+            "status.txt",
+            "1700000000006.txt.bak",
+            "7.mp4",
+        ] {
+            fs::write(root.join(name), b"fixture")?;
+        }
+        fs::create_dir(root.join("1700000000007.mp4"))?;
+        std::os::unix::fs::symlink("1700000000001.mp4", root.join("1700000000008.mp4"))?;
+        let mut records = Recordings::open(&root)?;
+        assert_eq!(total(&root), 2);
+        let saved = root.join("1700000000010.mp4");
+        fs::write(&saved, b"fixture")?;
+        records.published(&root, &saved)?;
+        records.published(&root, &saved)?;
+        records.published(&root, &root.join("1700000000011.incomplete.mp4"))?;
+        assert_eq!(total(&root), 3);
+
+        // Simulate retention by moving the fixtures out of the library.
+        let archive = root.join("archive");
+        fs::create_dir(&archive)?;
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if entry.file_name() != COUNTER && entry.path() != archive {
+                fs::rename(entry.path(), archive.join(entry.file_name()))?;
+            }
+        }
+        Recordings::open(&root)?;
+        assert_eq!(total(&root), 3);
+        fs::write(root.join("1700000000012.mp4"), b"fixture")?;
+        fs::write(root.join("1700000000013.txt"), b"checkpoint")?;
+        Recordings::open(&root)?;
+        Recordings::open(&root)?;
+        assert_eq!(total(&root), 4);
+        Ok(())
+    }
+
     #[test]
     fn retention_is_separate_and_scoped() {
         let s = Settings::default();
