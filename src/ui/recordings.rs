@@ -65,17 +65,7 @@ fn action(t: Theme, glyph: &'static Icon, label: &str) -> El {
 }
 
 fn entry(s: &State, id: i64, clip: &Clip, t: Theme, compact: bool) -> El {
-    let when = DateTime::from_timestamp_millis(id)
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format(if compact {
-                    "%-d %b %Y, %H:%M"
-                } else {
-                    "%-d %b %Y at %H:%M"
-                })
-                .to_string()
-        })
-        .unwrap_or_else(|| stamp(id));
+    let when = recording_date(id, compact);
     let detail = match clip.video_bytes {
         Some(n) if clip.incomplete => format!("Incomplete  ·  {}", bytes(n)),
         Some(n) => match s.posters.get(id).and_then(|p| p.seconds) {
@@ -84,7 +74,15 @@ fn entry(s: &State, id: i64, clip: &Clip, t: Theme, compact: bool) -> El {
         },
         None => "Transcript only".into(),
     };
-    let mut item = row().key(format!("clip-{id}")).center_y().h(68.).gap(7.);
+    // One hover group covers the preview, the gaps and both independent actions.
+    let mut item = row()
+        .center_y()
+        .h(59.)
+        .gap(7.)
+        .px(6.)
+        .radius(12.)
+        .fill(Color::TRANSPARENT)
+        .group_fill(t.text.alpha(0.065));
     let mut main = row()
         .grow(1.)
         .min_w(0.)
@@ -92,7 +90,6 @@ fn entry(s: &State, id: i64, clip: &Clip, t: Theme, compact: bool) -> El {
         .gap(if compact { 10. } else { 13. })
         .radius(10.)
         .py(4.)
-        .hover(t.text.alpha(0.036))
         .press_scale(0.99);
     if clip.video_bytes.is_some() {
         main = main
@@ -144,7 +141,7 @@ fn entry(s: &State, id: i64, clip: &Clip, t: Theme, compact: bool) -> El {
         );
     }
     if clip.video_bytes.is_some() {
-        let copied = s.copied == Some(id);
+        let copied = s.copied == Some(CopyResult::File(id));
         let glyph = if copied {
             &glyphs::CHECK
         } else {
@@ -157,14 +154,19 @@ fn entry(s: &State, id: i64, clip: &Clip, t: Theme, compact: bool) -> El {
                     let path = s.video_path(id);
                     if path.is_file() && crate::copy_file(&path) {
                         s.notify("Recording copied");
-                        s.copied = Some(id);
+                        s.copied = Some(CopyResult::File(id));
                     } else {
                         s.notify("Couldn't copy the recording.")
                     }
                 }),
         );
     }
-    item
+    col()
+        .key(format!("clip-{id}"))
+        .h(68.)
+        .justify_center()
+        .hover_group()
+        .child(item)
 }
 
 pub(super) fn viewport() -> El {
@@ -202,7 +204,7 @@ pub(super) fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
             )
         };
     }
-    let mut list = viewport().px(22.).pb(5.);
+    let mut list = viewport().px(16.).pb(5.);
     if s.scan_error {
         list = list.child(
             text("Can't read the library. Retrying…")
@@ -212,7 +214,7 @@ pub(super) fn view(s: &State, t: Theme, dark: bool, width: f32) -> El {
     }
     for (index, (&id, clip)) in s.clips.iter().rev().enumerate() {
         if index > 0 {
-            list = list.child(rule(t).key(format!("line-{id}")));
+            list = list.child(rule(t).mx(6.).key(format!("line-{id}")));
         }
         list = list.child(entry(s, id, clip, t, width < 450.));
     }

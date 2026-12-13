@@ -38,7 +38,7 @@ define_class!(
             }) else {return};
             let on = sender.downcast_ref::<NSSwitch>().is_some_and(|s|s.state()!=0);
             let choice = sender.downcast_ref::<NSPopUpButton>().map_or(0, |m|m.selectedTag());
-            self.ivars().update_if(move |s,_| {
+            self.ivars().update_if(move |s,tx| {
                 match key {
                     // A queued second click on Next must not stand in for Activate.
                     "continue" | "activate" if matches!(s.page, Page::Setup)
@@ -46,7 +46,8 @@ define_class!(
                     "previous" | "skip-setup" | "cancel-setup" => s.navigate_setup(),
                     "privacy" => s.open_privacy(),
                     "settings-button" => s.page = Page::Settings,
-                    "library-button" => s.page = Page::Library,
+                    "library-button" | "back-button" => s.page = Page::Library,
+                    "copy-text" => s.copy_transcript(tx),
                     "arm" => s.change(|p|p.armed=on),
                     "clipboard" => s.change(|p|p.clipboard=on),
                     "speech" => s.change(|p|p.transcribe=on),
@@ -85,7 +86,10 @@ struct Item {
 }
 
 fn fixed(key: &str) -> bool {
-    matches!(key, "settings-button" | "library-button")
+    matches!(
+        key,
+        "settings-button" | "back-button" | "library-button" | "copy-text"
+    )
 }
 
 impl Host {
@@ -285,21 +289,6 @@ pub(super) fn action(
                 NSFont::systemFontOfSize_weight(13., 0.14)
             };
             button.setFont(Some(&font));
-            if fixed(key) {
-                let symbol = if key == "settings-button" {
-                    "slider.horizontal.3"
-                } else {
-                    "chevron.left"
-                };
-                if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                    &NSString::from_str(symbol),
-                    None,
-                ) {
-                    button.setImage(Some(&image));
-                    button.setImagePosition(NSCellImagePosition::ImageLeading);
-                    button.setImageHugsTitle(true);
-                }
-            }
             if primary {
                 button.setKeyEquivalent(&NSString::from_str("\r"));
             }
@@ -320,6 +309,23 @@ pub(super) fn action(
             let title = NSString::from_str(label);
             if button.title() != title {
                 button.setTitle(&title);
+                let symbol = match key {
+                    "settings-button" => Some("slider.horizontal.3"),
+                    "library-button" => Some("chevron.left"),
+                    "copy-text" if label == "Copied" => Some("checkmark"),
+                    "copy-text" => Some("doc.on.doc"),
+                    _ => None,
+                };
+                if let Some(symbol) = symbol
+                    && let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                        &NSString::from_str(symbol),
+                        None,
+                    )
+                {
+                    button.setImage(Some(&image));
+                    button.setImagePosition(NSCellImagePosition::ImageLeading);
+                    button.setImageHugsTitle(true);
+                }
             }
             button.setEnabled(!busy);
         },

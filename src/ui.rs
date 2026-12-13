@@ -116,6 +116,26 @@ fn stamp(id: i64) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+fn recording_date(id: i64, compact: bool) -> String {
+    DateTime::from_timestamp_millis(id)
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format(if compact {
+                    "%-d %b %Y, %H:%M"
+                } else {
+                    "%-d %b %Y at %H:%M"
+                })
+                .to_string()
+        })
+        .unwrap_or_else(|| stamp(id))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyResult {
+    File(i64),
+    Text(i64, bool),
+}
+
 #[derive(Default)]
 enum Page {
     #[default]
@@ -129,7 +149,7 @@ enum Page {
 struct State {
     native: bool,
     posters: posters::Posters,
-    copied: Option<i64>,
+    copied: Option<CopyResult>,
     welcome: setup::Welcome,
     total: u64,
     root: PathBuf,
@@ -319,47 +339,117 @@ fn scroll(key: &str) -> El {
         .scroll_fade(rune::ScrollFade::feather(20.))
 }
 
-fn transcript(id: i64, body: &str, t: Theme, k: &Kit) -> El {
-    surface(t)
-        .mx(18.)
-        .mt(11.)
-        .mb(14.)
-        .grow(1.)
-        .min_h(0.)
+fn top_action(s: &State, t: Theme) -> El {
+    match s.page {
+        Page::Setup => setup::navigation(s, t),
+        Page::Transcript(..) => el(),
+        Page::Library => controls::action("settings-button", "Settings", 104., 30., false)
+            .unwrap_or_else(|| {
+                glass(t, 30.)
+                    .px(14.)
+                    .gap(6.)
+                    .child(icon(&SLIDERS, 16.).color(t.text))
+                    .child(text("Settings").font(sf(13., 505.)).color(t.text))
+                    .label("Settings")
+                    .on_press(|s: &mut State| s.page = Page::Settings)
+            })
+            .help("Settings (⌘,)")
+            .key("navigate"),
+        Page::Settings => controls::action("back-button", "Back", 60., 30., false)
+            .unwrap_or_else(|| {
+                glass(t, 30.)
+                    .px(13.)
+                    .child(text("Back").font(sf(13., 500.)).color(t.text))
+                    .label("Back")
+                    .on_press(|s: &mut State| s.page = Page::Library)
+            })
+            .key("navigate"),
+    }
+}
+
+impl State {
+    fn copy_transcript(&mut self, tx: &mut rune::Tx) {
+        if let Page::Transcript(id, body) = &self.page {
+            let id = *id;
+            tx.copy_then(body.clone(), move |s: &mut State, result, _| {
+                let success = result.is_ok();
+                s.notify(if success {
+                    "Transcript copied"
+                } else {
+                    "Couldn't copy the transcript."
+                });
+                s.copied = Some(CopyResult::Text(id, success));
+            });
+        }
+    }
+}
+
+fn transcript(s: &State, id: i64, body: &str, t: Theme) -> El {
+    let back = controls::action("library-button", "Recordings", 110., 30., false)
+        .unwrap_or_else(|| {
+            glass(t, 30.)
+                .px(12.)
+                .gap(5.)
+                .child(icon(&glyphs::CHEVRON_LEFT, 15.).color(t.text))
+                .child(text("Recordings").font(sf(13., 505.)).color(t.text))
+                .label("Recordings")
+                .on_press(|s: &mut State| s.page = Page::Library)
+        })
+        .key("to-recordings");
+    let (label, symbol) = match s.copied {
+        Some(CopyResult::Text(clip, true)) if clip == id => ("Copied", &glyphs::CHECK),
+        Some(CopyResult::Text(clip, false)) if clip == id => ("Copy failed", &glyphs::COPY),
+        _ => ("Copy text", &glyphs::COPY),
+    };
+    let copy = controls::action("copy-text", label, 118., 30., false)
+        .unwrap_or_else(|| {
+            glass(t, 30.)
+                .px(14.)
+                .gap(6.)
+                .child(icon(symbol, 16.).color(t.text))
+                .child(text(label).font(sf(13., 505.)).color(t.text))
+                .label(label)
+                .on_press_tx(State::copy_transcript)
+        })
+        .key("copy-text");
+    let toolbar = row().center_y().justify_between().child(back).child(copy);
+    let content = scroll("transcript")
         .px(18.)
-        .gap(10.)
+        .pt(22.)
+        .pb(22.)
+        .gap(19.)
         .child(
-            row()
-                .pt(14.)
-                .center_y()
-                .justify_between()
-                .child(text(stamp(id)).font(sf(15., 560.)).color(t.text))
-                .child(
-                    Button::new("Copy text")
-                        .icon(&glyphs::COPY)
-                        .on_press_tx(|s: &mut State, tx| {
-                            if let Page::Transcript(_, body) = &s.page {
-                                tx.copy_then(body.clone(), |s: &mut State, result, _| {
-                                    s.notify(if result.is_ok() {
-                                        "Transcript copied"
-                                    } else {
-                                        "Couldn't copy the transcript."
-                                    });
-                                });
-                            }
-                        })
-                        .build(k)
-                        .key("copy-text"),
-                ),
+            text(format!("Transcript of {}", recording_date(id, false)))
+                .key("transcript-title")
+                .font(sf(19., 540.).lh(24.).tracking(-0.24))
+                .color(t.text)
+                .wrap(),
         )
         .child(
-            scroll("transcript").pb(16.).pt(4.).child(
-                text(body)
-                    .font(sf(14., 415.).lh(22.))
-                    .color(t.text)
-                    .wrap_anywhere()
-                    .selectable(true),
-            ),
+            text(body)
+                .key("transcript-body")
+                .font(sf(15.5, 400.).lh(21.))
+                .color(t.text)
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    col()
+        .key("words")
+        .min_h(0.)
+        .grow(1.)
+        .px(18.)
+        .pt(6.)
+        .pb(11.)
+        .gap(10.)
+        .transition(swap(PAGE_TRAVEL))
+        .child(toolbar)
+        .child(
+            surface(t)
+                .key("transcript-card")
+                .min_h(0.)
+                .grow(1.)
+                .py(2.)
+                .child(content),
         )
 }
 
@@ -635,23 +725,22 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
     cx.tab_into_view();
     cx.focus_into_popovers();
     let welcome = matches!(s.page, Page::Setup);
-    let mut bar = row().h(52.).center().window_drag();
-    if welcome {
-        bar = bar
-            .child(el().w(0.).grow(1.).pl(16.))
-            .child(wordmark(t))
-            .child(
-                row()
-                    .grow(1.)
-                    .w(0.)
-                    .pr(16.)
-                    .justify_end()
-                    .center_y()
-                    .child(setup::navigation(s, t)),
-            );
-    } else {
-        bar = bar.child(wordmark(t));
-    }
+    // Equal wings keep the wordmark centered as the trailing action changes.
+    let bar = row()
+        .h(52.)
+        .center()
+        .window_drag()
+        .child(el().w(0.).grow(1.).pl(16.))
+        .child(wordmark(t))
+        .child(
+            row()
+                .grow(1.)
+                .w(0.)
+                .pr(16.)
+                .justify_end()
+                .center_y()
+                .child(top_action(s, t)),
+        );
     let mut root = col().key("window").role("window");
     // Headless rendering, the first frame and hosts without native materials.
     if !s.native || cx.system_reduced_transparency() {
@@ -686,11 +775,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
             title("Settings", t),
             preferences(s, t, &k, &mut layer),
         ),
-        Page::Transcript(id, body) => (
-            "words",
-            title("Transcript", t),
-            transcript(*id, body, t, &k),
-        ),
+        Page::Transcript(id, body) => return root.child(transcript(s, *id, body, t)),
     };
     let library = matches!(s.page, Page::Library);
     let status = s.status.trim();
@@ -718,66 +803,25 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(State::begin_setup)
                 .key("setup"),
         );
-    } else {
-        head = head.child(
-            row()
-                .key("status")
-                .gap(6.)
-                .center_y()
-                .help(status)
-                .child(el().size(7., 7.).radius(3.5).fill(dot).a11y_hidden())
-                .child(
-                    text(label)
-                        .font(sf(12., 475.))
-                        .color(t.text_secondary)
-                        .live_region(rune::LiveRegion::Polite),
-                ),
-        );
     }
-    let mut page = col()
+    let status_view = row()
+        .key("status")
+        .gap(6.)
+        .center_y()
+        .help(status)
+        .child(el().size(7., 7.).radius(3.5).fill(dot).a11y_hidden())
+        .child(
+            text(label)
+                .font(sf(12., 475.))
+                .color(t.text_secondary)
+                .live_region(rune::LiveRegion::Polite),
+        );
+    let page = col()
         .min_h(0.)
         .grow(1.)
         .key(name)
         .transition(swap(if library { -PAGE_TRAVEL } else { PAGE_TRAVEL }))
         .child(head);
-    if status.starts_with("Error") {
-        page = page.child(
-            text(status.trim_start_matches("Error · "))
-                .font(sf(12., 415.).lh(16.))
-                .wrap_anywhere()
-                .mx(22.)
-                .color(t.text)
-                .help(status)
-                .live_region(rune::LiveRegion::Assertive),
-        );
-    }
-    let native_nav = if library {
-        controls::action("settings-button", "Settings", 104., 34., false)
-    } else {
-        controls::action("library-button", "Recordings", 118., 34., false)
-    };
-    let nav = native_nav
-        .unwrap_or_else(|| {
-            if library {
-                glass(t, 34.)
-                    .px(14.)
-                    .gap(6.)
-                    .child(icon(&SLIDERS, 16.).color(t.text))
-                    .child(text("Settings").font(sf(13., 505.)).color(t.text))
-                    .label("Settings")
-                    .help("Settings (⌘,)")
-                    .on_press(|s: &mut State| s.page = Page::Settings)
-            } else {
-                glass(t, 34.)
-                    .px(14.)
-                    .gap(5.)
-                    .child(icon(&glyphs::CHEVRON_LEFT, 15.).color(t.text))
-                    .child(text("Recordings").font(sf(13., 505.)).color(t.text))
-                    .label("Back to recordings")
-                    .on_press(|s: &mut State| s.page = Page::Library)
-            }
-        })
-        .key("navigate");
     let hint = if let Some((message, _)) = &s.notice {
         row()
             .grow(1.)
@@ -795,6 +839,17 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
                     .help(message)
                     .live_region(rune::LiveRegion::Polite),
             )
+    } else if status.starts_with("Error") {
+        text(status.trim_start_matches("Error · "))
+            .key("status-error")
+            .font(sf(12., 415.).lh(16.))
+            .min_w(0.)
+            .grow(1.)
+            .wrap_anywhere()
+            .max_lines(2)
+            .color(t.text)
+            .help(status)
+            .live_region(rune::LiveRegion::Assertive)
     } else {
         row()
             .center_y()
@@ -815,7 +870,7 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         .px(20.)
         .justify_between()
         .child(hint)
-        .child(nav);
+        .child(status_view);
     root.child(page.child(content))
         .child(footer)
         .children(layer)
@@ -1217,6 +1272,92 @@ mod tests {
         assert!(middle.0 < 35 && middle.1 < 35);
         assert!(end.0 < 35 && end.1 > 245);
         assert!(short.0 > 245 && short.1 > 245);
+    }
+
+    #[test]
+    fn navigation_and_status_stay_in_their_corners() {
+        for (w, h) in [(420., 400.), (462., 566.)] {
+            let state = State {
+                status: "Error · Screen capture was interrupted.".into(),
+                ..State::default()
+            };
+            let mut rt = Runtime::new(state, view, (w, h), Env::new(true, 1.));
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.);
+            for _ in 0..2 {
+                let (x, y) = rt.find("navigate").unwrap();
+                assert!(x > w - 90. && y < 52.);
+                let ([left, top, ..], _) = rt.presented("status").unwrap();
+                assert!(left > w - 100. && top > h - 58.);
+                let ([x, _, width, _], _) = rt.presented("status-error").unwrap();
+                assert!(x + width < left);
+                click(&mut rt, "navigate");
+                rt.frame(0.);
+            }
+            assert!(matches!(rt.state.page, Page::Library));
+        }
+    }
+
+    #[test]
+    fn scrolling_transcript_keeps_actions_visible_and_copies_only_the_body() {
+        let body = "Move the blue button to the left.\nChange the title to cƒ.\n".repeat(60);
+        let state = State {
+            page: Page::Transcript(42, body.clone()),
+            ..State::default()
+        };
+        let mut rt = Runtime::new(state, view, (420., 400.), Env::new(false, 1.));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.);
+        let back = rt.find("to-recordings").unwrap();
+        let copy = rt.find("copy-text").unwrap();
+        assert!(back.0 < 120. && copy.0 > 300. && back.1 == copy.1);
+        let ([_, top, _, height], _) = rt.presented("transcript-card").unwrap();
+        assert!(top > copy.1 && top + height > 380.);
+        assert!(rt.find("status").is_none());
+        rt.wheel(150., 180., -140.);
+        for _ in 0..35 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.find("transcript-title").is_none_or(|(_, y)| y < top));
+        assert_eq!(rt.find("to-recordings"), Some(back));
+        assert_eq!(rt.find("copy-text"), Some(copy));
+        click(&mut rt, "copy-text");
+        rt.frame(0.);
+        assert_eq!(board.text().unwrap().as_str(), body);
+        assert!(rt.state.copied == Some(CopyResult::Text(42, true)));
+        click(&mut rt, "to-recordings");
+        assert!(matches!(rt.state.page, Page::Library));
+    }
+
+    #[test]
+    fn hovering_any_recording_action_lights_both_ends_of_the_row() {
+        let mut state = State::default();
+        state.clips.insert(
+            88,
+            Clip {
+                incomplete: false,
+                video_bytes: Some(1234),
+                transcript: true,
+            },
+        );
+        let mut rt = Runtime::new(state, view, (462., 566.), Env::new(true, 1.));
+        rt.frame(0.);
+        for target in ["preview-88", "text-88", "copy-88", "navigate"] {
+            let (x, y) = rt.find(target).unwrap();
+            rt.pointer_move(x, y);
+            for _ in 0..24 {
+                rt.frame(1. / 60.);
+            }
+            // Sample inside the rounded fill, just outside the controls.
+            let pix = rt.capture_subtree_pixels("clip-88").unwrap();
+            let (w, h) = pix.size();
+            for x in [2, w - 3] {
+                let alpha = pix.rgba()[((h / 2 * w + x) * 4 + 3) as usize];
+                assert_eq!(alpha > 6, target != "navigate", "{target} at {x}: {alpha}");
+            }
+        }
     }
 
     #[test]
