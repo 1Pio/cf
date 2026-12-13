@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+ <key>CFBundleExecutable</key><string>context-frame</string>
+ <key>CFBundleIdentifier</key><string>app.contextframe.recorder</string>
+ <key>CFBundleName</key><string>cƒ</string>
+ <key>CFBundleDisplayName</key><string>cƒ</string>
+ <key>CFBundlePackageType</key><string>APPL</string>
+ <key>CFBundleShortVersionString</key><string>0.1.0</string>
+ <key>CFBundleVersion</key><string>1</string>
+ <key>LSMinimumSystemVersion</key><string>15.0</string>
+ <key>LSUIElement</key><true/>
+ <key>NSHighResolutionCapable</key><true/>
+ <key>NSMicrophoneUsageDescription</key><string>cƒ captures the default microphone while armed. Ctrl+F saves your narration with the screen recording.</string>
+ <key>NSScreenCaptureUsageDescription</key><string>cƒ keeps your displays ready in memory while armed. Ctrl+F records the display under your pointer.</string>
+</dict>
+</plist>

@@ -1,0 +1,10 @@
+/target/
+/dist/
+/artifacts/
+.DS_Store
+*.mp4
+*.pcm
+*.wav
+*.gguf
+*.safetensors
+.env*

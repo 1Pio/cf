@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "scope": "Apple silicon Mac, locked Rust tests, signed local build, synthetic MP4 encode and decode. No device capture.",
+  "verify": [{"argv":["scripts/verify.sh","short"],"resource":"heavy","timeout_seconds":1200}],
+  "recipes": {
+    "budget": {
+      "scope":"Half-hour synthetic bitrate and timeline checks on Apple hardware",
+      "effects":["Writes generated movies under ignored artifacts"],
+      "steps":[{"argv":["scripts/verify.sh","long"],"resource":"heavy","timeout_seconds":1800}]
+    },
+    "speech": {
+      "scope":"Local speech recovery on a synthesized sentence with the installed Q8 model",
+      "effects":["Generated audio and transcripts in local test storage"],
+      "steps":[{"argv":["scripts/verify.sh","speech"],"resource":"heavy","timeout_seconds":1200}]
+    }
+  }
+}

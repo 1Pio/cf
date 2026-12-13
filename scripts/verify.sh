@@ -1,0 +1,48 @@
+#!/bin/sh
+# Only generated content. No device access, login, or general pasteboard.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+case ${1:-short} in
+    doctor)
+        uname -sm
+        rustc --version
+        xcrun --show-sdk-version
+        command -v ffmpeg
+        command -v ffprobe
+        if [ -e 'dist/cƒ.app' ]; then codesign --verify --strict 'dist/cƒ.app'; fi
+        exit 0 ;;
+    short|long|speech) ;;
+    *) echo "Usage: $0 [doctor|short|long|speech]" >&2; exit 2 ;;
+esac
+cargo test --locked --release
+scripts/build-app.sh
+mkdir -p artifacts
+out=$(mktemp -d "$PWD/artifacts/verify.XXXXXX")
+printf 'Synthetic output in %s\n' "$out"
+exercise(){
+    movie="$out/$1-$2.mp4"
+    target/release/context-frame --exercise "$movie" "$2" "$1"
+    test "$(stat -f %z "$movie")" -lt 50000000
+    ffprobe -v error -of csv=p=0 -show_entries stream=codec_name,start_time,duration "$movie" |
+    awk -F, -v seconds="$2" '
+        $1=="aac" { audio++ }
+        $1=="hevc" || $1=="h264" { video++ }
+        $2!=0 || $3<seconds-0.001 || $3>seconds+0.001 { bad=1 }
+        END { exit (bad || audio!=1 || video!=1 || NR!=2) }'
+    ffmpeg -v error -xerror -i "$movie" -f null -
+}
+case ${1:-short} in
+    short)
+        exercise still 2
+        exercise pen 7 ;;
+    long)
+        exercise hevc 1800
+        exercise motion 1800
+        exercise h264 1800 ;;
+    speech)
+        say -o "$out/voice.aiff" 'Please move the blue button to the left and change the title to Context Frame.'
+        ffmpeg -v error -i "$out/voice.aiff" -ac 1 -ar 16000 -f s16le "$out/voice.pcm"
+        CF_TEST_PCM="$out/voice.pcm" cargo test --locked --release installed_q8 -- --ignored --nocapture ;;
+esac
