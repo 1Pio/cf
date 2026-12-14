@@ -1,0 +1,50 @@
+{
+  "clip_kb": {
+    "30s": 1485.84,
+    "4s": 263.76
+  },
+  "commit": "9f1fe8f",
+  "cpu_percent_of_one_core": {
+    "apple_media_and_other_threads": 3.6,
+    "context_frame": 14.5,
+    "focus_filter": 10.0,
+    "named_apple_threads": {
+      "com.apple.coremedia.formatwriter.qtmovie": 0.3,
+      "com.apple.coremedia.mediaprocessor.audiocompression": 0.7,
+      "com.apple.coremedia.sharedRootQueue.47": 2.3
+    },
+    "other_capture_thread": 0.9,
+    "speech_journal": 0.0,
+    "test_input_excluded": 0.3,
+    "window_seconds": 24.0
+  },
+  "date": "2026-12-14",
+  "machine": "Apple M5 Pro, macOS 27.2.1",
+  "name": "before",
+  "start_ms": {
+    "open_writer": {
+      "median": 36.01,
+      "n": 21,
+      "p95": 37.76
+    },
+    "total": {
+      "median": 36.55,
+      "n": 21,
+      "p95": 39.32
+    }
+  },
+  "stop_ms": {
+    "median_steps": {
+      "encode_last_frame": 11.37,
+      "finish_mp4": 8.31,
+      "pasteboard": 1.04,
+      "publish": 0.61,
+      "wait_for_last_samples": 10.34
+    },
+    "total": {
+      "median": 34.33,
+      "n": 21,
+      "p95": 53.63
+    }
+  }
+}
