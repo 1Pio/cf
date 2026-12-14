@@ -3,7 +3,10 @@ name = "context-frame"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "cƒ captures a screen and a voice as one small, shareable context frame."
+description = "Show your screen, say what matters, paste one small video into an AI agent."
+repository = "https://github.com/1Pio/cf"
+readme = "README.md"
+keywords = ["macos", "screen-recording", "ai-agents", "screencapturekit"]
 publish = false
 
 [dependencies]
