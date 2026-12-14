@@ -307,10 +307,22 @@ fn run(
     events: Receiver<Command>,
     report: &Sender<Notice>,
 ) -> Result<()> {
-    let streams = streams::open(live, move |e| {
+    // A stop from the system menu can arrive while streams are still opening
+    // or behind another failure. It wins over automatic recovery.
+    let stopped = |events: &Receiver<Command>| {
+        events
+            .try_iter()
+            .any(|c| matches!(c, Command::Media(Event::Off)))
+            .then(|| report.send(Notice::Off))
+            .is_some()
+    };
+    let streams = match streams::open(live, move |e| {
         let _ = input.send(Command::Media(e));
-    })
-    .map_err(anyhow::Error::msg)?;
+    }) {
+        Ok(streams) => streams,
+        Err(_) if stopped(&events) => return Ok(()),
+        Err(e) => return Err(anyhow!(e)),
+    };
     let mut screens: HashMap<_, _> = streams.displays().map(|d| (d, Screen::default())).collect();
     let mut audio: VecDeque<Sound> = VecDeque::new();
     let mut session: Option<Session> = None;
@@ -511,12 +523,22 @@ fn run(
                 clip.incomplete = true;
                 clip.warned = Some("Recording interrupted. Partial video saved".into());
                 let end = clip.next_audio.max(clip.last_picture + 1_000_000);
-                if let Ok(saved) = autoreleasepool(|_| clip.publish(end)) {
-                    let _ = report.send(saved);
+                match autoreleasepool(|_| clip.publish(end)) {
+                    Ok(saved) => {
+                        let _ = report.send(saved);
+                    }
+                    Err(e) => {
+                        // Its fragments are still playable. List them now.
+                        let _ = library::recover(root);
+                        let why = format!("Could not finish the recording ({e:#})");
+                        let _ = report.send(Notice::Declined(why));
+                    }
                 }
             }
             if off {
                 let _ = report.send(Notice::Off);
+            } else if stopped(&events) {
+                return Ok(());
             }
             return result;
         }

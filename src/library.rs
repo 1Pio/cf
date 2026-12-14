@@ -199,7 +199,7 @@ fn playable(path: &Path) -> io::Result<bool> {
             1 => u64::from_be_bytes(head[8..].try_into().unwrap()),
             size => size.into(),
         };
-        if size < 8 || at + size > len {
+        if size < 8 || size > len - at {
             break;
         }
         if &head[4..8] == b"moov" {
@@ -316,6 +316,14 @@ mod tests {
         fs::write(root.join("1700000000002.partial.mp4"), b"new")?;
         fs::write(root.join("1700000000003.partial.mp4"), &early)?;
         fs::write(root.join("1700000000004.partial.mp4"), &fragment[..70])?;
+        let mut huge = boxed(b"ftyp", b"isom");
+        huge.extend(
+            [0, 0, 0, 1, b'm', b'd', b'a', b't']
+                .into_iter()
+                .chain([255; 8]),
+        );
+        huge.extend(&fragment);
+        fs::write(root.join("1700000000005.partial.mp4"), &huge)?;
         fs::write(root.join("1700000000002.incomplete.mp4"), b"kept")?;
         fs::write(root.join("notes.partial.mp4"), b"unrelated")?;
         recover(&root)?;
@@ -332,6 +340,7 @@ mod tests {
         // Unplayable leftovers stay partial, hidden, and expire like videos.
         assert!(root.join("1700000000003.partial.mp4").exists());
         assert!(root.join("1700000000004.partial.mp4").exists());
+        assert!(root.join("1700000000005.partial.mp4").exists());
         assert!(playable(&root.join("1700000000001.incomplete.mp4"))?);
         Ok(())
     }
