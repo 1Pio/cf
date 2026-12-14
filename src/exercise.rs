@@ -192,6 +192,7 @@ pub fn live(root: &Path, app: &objc2_app_kit::NSApplication) -> Result<()> {
                 }
                 Notice::Failed(reason) | Notice::Declined(reason) => anyhow::bail!("{reason}"),
                 Notice::Changed => anyhow::bail!("Hardware changed"),
+                Notice::Off => anyhow::bail!("Capture stopped from the system"),
             }
         }
         let now = engine::clock();

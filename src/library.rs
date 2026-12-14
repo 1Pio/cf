@@ -167,6 +167,7 @@ impl Recordings {
 
 /// A crash or power loss mid-clip leaves a `.partial.mp4`. Movie fragments
 /// keep it playable up to its last two seconds, so list it as incomplete.
+/// One that ended before its first fragment stays hidden until it expires.
 /// Call only under the recorder lock, before any new clip can begin.
 pub fn recover(root: &Path) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
@@ -176,11 +177,37 @@ pub fn recover(root: &Path) -> io::Result<()> {
             continue;
         };
         let target = root.join(format!("{id}.incomplete.mp4"));
-        if entry.file_type()?.is_file() && !target.exists() {
+        if entry.file_type()?.is_file() && !target.exists() && playable(&entry.path())? {
             fs::rename(entry.path(), target)?;
         }
     }
     Ok(())
+}
+
+/// The movie header follows the first fragment's media. A file with a
+/// complete header has at least one fragment that players can show.
+fn playable(path: &Path) -> io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut at = 0;
+    let mut head = [0; 16];
+    while at + 16 <= len {
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut head)?;
+        let size = match u32::from_be_bytes(head[..4].try_into().unwrap()) {
+            1 => u64::from_be_bytes(head[8..].try_into().unwrap()),
+            size => size.into(),
+        };
+        if size < 8 || at + size > len {
+            break;
+        }
+        if &head[4..8] == b"moov" {
+            return Ok(true);
+        }
+        at += size;
+    }
+    Ok(false)
 }
 
 fn expired(name: &str, now: u64, settings: &Settings) -> bool {
@@ -269,14 +296,32 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("cf-recover-{}-{}", std::process::id(), now_ms()));
         fs::create_dir(&root)?;
-        fs::write(root.join("1700000000001.partial.mp4"), b"fragment")?;
+        let boxed = |kind: &[u8], body: &[u8]| {
+            let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            b.extend(kind);
+            b.extend(body);
+            b
+        };
+        // As AVAssetWriter leaves a fragmented movie: media, then its header.
+        let fragment = [
+            boxed(b"ftyp", b"isom"),
+            boxed(b"mdat", &[7; 32]),
+            boxed(b"moov", &[0; 24]),
+            boxed(b"mdat", &[7; 8]),
+        ]
+        .concat();
+        // Killed before the first fragment: no header.
+        let early = [boxed(b"ftyp", b"isom"), boxed(b"mdat", &[7; 32])].concat();
+        fs::write(root.join("1700000000001.partial.mp4"), &fragment)?;
         fs::write(root.join("1700000000002.partial.mp4"), b"new")?;
+        fs::write(root.join("1700000000003.partial.mp4"), &early)?;
+        fs::write(root.join("1700000000004.partial.mp4"), &fragment[..70])?;
         fs::write(root.join("1700000000002.incomplete.mp4"), b"kept")?;
         fs::write(root.join("notes.partial.mp4"), b"unrelated")?;
         recover(&root)?;
         assert_eq!(
             fs::read(root.join("1700000000001.incomplete.mp4"))?,
-            b"fragment"
+            fragment
         );
         assert!(!root.join("1700000000001.partial.mp4").exists());
         assert_eq!(
@@ -284,6 +329,10 @@ mod tests {
             b"kept"
         );
         assert!(root.join("notes.partial.mp4").exists());
+        // Unplayable leftovers stay partial, hidden, and expire like videos.
+        assert!(root.join("1700000000003.partial.mp4").exists());
+        assert!(root.join("1700000000004.partial.mp4").exists());
+        assert!(playable(&root.join("1700000000001.incomplete.mp4"))?);
         Ok(())
     }
 
