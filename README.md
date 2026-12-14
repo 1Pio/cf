@@ -90,7 +90,7 @@ Report security issues privately following [SECURITY.md](SECURITY.md).
 
 cƒ targets **under 50 MB for 30 minutes**. Dense motion can cost detail or frames, and the file can still exceed the target. cƒ keeps oversized clips and shows a warning.
 
-In a test that scrolls the screen continuously and draws on it every few seconds, recording uses about **7% of one CPU core**, half of what it used before. The clip reaches the clipboard about **26 ms** after the stop command. The test feeds a generated screen and tone through the real recording pipeline on an M5 Pro. See [how it is measured, the chart and the before and after results](docs/performance/).
+In a test that scrolls the screen continuously and draws on it every few seconds, recording uses about **7% of one CPU core**. The clip reaches the clipboard about **26 ms** after the stop command. The test feeds a generated screen and tone through the real recording pipeline on an M5 Pro. See [how it is measured, the chart and the before and after results](docs/performance/).
 
 <details>
 <summary>Long recordings, stop time and idle use</summary>
