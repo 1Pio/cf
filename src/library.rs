@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -170,18 +170,28 @@ impl Recordings {
 /// One that ended before its first fragment stays hidden until it expires.
 /// Call only under the recorder lock, before any new clip can begin.
 pub fn recover(root: &Path) -> io::Result<()> {
+    let mut failed = Ok(());
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some((id, "partial.mp4")) = name.to_str().and_then(recording_name) else {
-            continue;
-        };
-        let target = root.join(format!("{id}.incomplete.mp4"));
-        if entry.file_type()?.is_file() && !target.exists() && playable(&entry.path())? {
-            fs::rename(entry.path(), target)?;
+        if let Some((_, "partial.mp4")) = name.to_str().and_then(recording_name)
+            && entry.file_type()?.is_file()
+            && let Err(e) = promote(&entry.path())
+        {
+            failed = Err(e);
         }
     }
-    Ok(())
+    failed
+}
+
+/// Lists one interrupted clip as incomplete if players can show it.
+pub fn promote(partial: &Path) -> io::Result<Option<PathBuf>> {
+    let target = partial.with_extension("").with_extension("incomplete.mp4");
+    if target.exists() || !playable(partial)? {
+        return Ok(None);
+    }
+    fs::rename(partial, &target)?;
+    Ok(Some(target))
 }
 
 /// The movie header follows the first fragment's media. A file with a
@@ -195,11 +205,11 @@ fn playable(path: &Path) -> io::Result<bool> {
     while at + 16 <= len {
         file.seek(SeekFrom::Start(at))?;
         file.read_exact(&mut head)?;
-        let size = match u32::from_be_bytes(head[..4].try_into().unwrap()) {
-            1 => u64::from_be_bytes(head[8..].try_into().unwrap()),
-            size => size.into(),
+        let (size, header) = match u32::from_be_bytes(head[..4].try_into().unwrap()) {
+            1 => (u64::from_be_bytes(head[8..].try_into().unwrap()), 16),
+            size => (size.into(), 8),
         };
-        if size < 8 || size > len - at {
+        if size < header || size > len - at {
             break;
         }
         if &head[4..8] == b"moov" {
@@ -324,6 +334,10 @@ mod tests {
         );
         huge.extend(&fragment);
         fs::write(root.join("1700000000005.partial.mp4"), &huge)?;
+        let mut short = boxed(b"ftyp", b"isom");
+        short.extend([0, 0, 0, 1, b'm', b'o', b'o', b'v', 0, 0, 0, 0, 0, 0, 0, 12]);
+        short.extend([0; 16]);
+        fs::write(root.join("1700000000006.partial.mp4"), &short)?;
         fs::write(root.join("1700000000002.incomplete.mp4"), b"kept")?;
         fs::write(root.join("notes.partial.mp4"), b"unrelated")?;
         recover(&root)?;
@@ -341,6 +355,7 @@ mod tests {
         assert!(root.join("1700000000003.partial.mp4").exists());
         assert!(root.join("1700000000004.partial.mp4").exists());
         assert!(root.join("1700000000005.partial.mp4").exists());
+        assert!(root.join("1700000000006.partial.mp4").exists());
         assert!(playable(&root.join("1700000000001.incomplete.mp4"))?);
         Ok(())
     }

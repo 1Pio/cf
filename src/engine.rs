@@ -523,17 +523,18 @@ fn run(
                 clip.incomplete = true;
                 clip.warned = Some("Recording interrupted. Partial video saved".into());
                 let end = clip.next_audio.max(clip.last_picture + 1_000_000);
-                match autoreleasepool(|_| clip.publish(end)) {
-                    Ok(saved) => {
-                        let _ = report.send(saved);
+                let (partial, warned) = (clip.path.clone(), clip.warned.clone());
+                let saved = autoreleasepool(|_| clip.publish(end)).or_else(|e| {
+                    // Its fragments are still playable. List them now.
+                    match library::promote(&partial) {
+                        Ok(Some(path)) => Ok(Notice::Published(path, warned)),
+                        Ok(None) => Err(e),
+                        Err(io) => Err(e.context(io)),
                     }
-                    Err(e) => {
-                        // Its fragments are still playable. List them now.
-                        let _ = library::recover(root);
-                        let why = format!("Could not finish the recording ({e:#})");
-                        let _ = report.send(Notice::Declined(why));
-                    }
-                }
+                });
+                let _ = report.send(saved.unwrap_or_else(|e| {
+                    Notice::Declined(format!("Could not save the recording ({e:#})"))
+                }));
             }
             if off {
                 let _ = report.send(Notice::Off);

@@ -159,6 +159,8 @@ fn service(
     // The monotonic clock stops during system sleep. Wall time does not.
     let mut awake = (Instant::now(), std::time::SystemTime::now());
     let mut stale = false;
+    // The person stopped capture from the system menu. It stays off.
+    let mut off = false;
     let mut quitting = false;
     let tick = RefCell::new(move |timer: &NSTimer| -> Result<()> {
         let root = &base;
@@ -239,7 +241,10 @@ fn service(
                     away.map(|why| format!("Paused · {why}"))
                 };
                 if retiring.as_ref().is_some_and(engine::Driver::stopped) {
-                    retiring = None;
+                    // A system stop can queue behind the notice that retired it.
+                    off |= retiring
+                        .take()
+                        .is_some_and(|d| d.rx.try_iter().any(|n| matches!(n, Notice::Off)));
                     if let Some(label) = &rest {
                         status(root, label);
                     }
@@ -271,6 +276,7 @@ fn service(
                 } else if active.is_none()
                     && retiring.is_none()
                     && held.is_none()
+                    && !off
                     && recovery.due(Instant::now())
                 {
                     if recovery.failures == 0 {
@@ -343,15 +349,7 @@ fn service(
                             phase = Phase::Hidden;
                         }
                         if matches!(notice, Notice::Off) {
-                            let mut latest = Settings::load(root);
-                            latest.armed = false;
-                            if let Err(e) = latest.save(root) {
-                                held = Some(Hold::Retry);
-                                status(root, &format!("Error · Capture stopped ({e})"));
-                            } else {
-                                settings = latest;
-                                status(root, "Capture off");
-                            }
+                            off = true;
                         } else {
                             status(root, "Reconnecting · Display or microphone changed");
                         }
@@ -392,6 +390,17 @@ fn service(
                         }
                         animate = Instant::now();
                     }
+                }
+            }
+            if std::mem::take(&mut off) {
+                let mut latest = Settings::load(root);
+                latest.armed = false;
+                if let Err(e) = latest.save(root) {
+                    held = Some(Hold::Retry);
+                    status(root, &format!("Error · Capture stopped ({e})"));
+                } else {
+                    settings = latest;
+                    status(root, "Capture off");
                 }
             }
             while let Ok(action) = keys.events.try_recv() {
