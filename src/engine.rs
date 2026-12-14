@@ -44,8 +44,6 @@ pub enum Command {
 pub enum Notice {
     Ready,
     Changed,
-    /// The person stopped capture from the system. Any clip is saved first.
-    Off,
     Failed(String),
     /// The shortcut could not start a clip. Capture stays armed.
     Declined(String),
@@ -300,6 +298,23 @@ impl Session {
     }
 }
 
+/// Finishes a clip. If the writer cannot, its fragments still play.
+fn save(clip: Session, end: u64) -> Notice {
+    let partial = clip.path.clone();
+    let warned = clip.warned.clone();
+    autoreleasepool(|_| clip.publish(end))
+        .or_else(|e| match library::promote(&partial) {
+            Ok(Some(path)) => Ok(Notice::Published(
+                path,
+                warned
+                    .or_else(|| Some("Could not finish the recording. Partial video saved".into())),
+            )),
+            Ok(None) => Err(e),
+            Err(io) => Err(e.context(io)),
+        })
+        .unwrap_or_else(|e| Notice::Declined(format!("Could not save the recording ({e:#})")))
+}
+
 fn run(
     live: Arc<AtomicBool>,
     root: &Path,
@@ -307,22 +322,10 @@ fn run(
     events: Receiver<Command>,
     report: &Sender<Notice>,
 ) -> Result<()> {
-    // A stop from the system menu can arrive while streams are still opening
-    // or behind another failure. It wins over automatic recovery.
-    let stopped = |events: &Receiver<Command>| {
-        events
-            .try_iter()
-            .any(|c| matches!(c, Command::Media(Event::Off)))
-            .then(|| report.send(Notice::Off))
-            .is_some()
-    };
-    let streams = match streams::open(live, move |e| {
+    let streams = streams::open(live, move |e| {
         let _ = input.send(Command::Media(e));
-    }) {
-        Ok(streams) => streams,
-        Err(_) if stopped(&events) => return Ok(()),
-        Err(e) => return Err(anyhow!(e)),
-    };
+    })
+    .map_err(anyhow::Error::msg)?;
     let mut screens: HashMap<_, _> = streams.displays().map(|d| (d, Screen::default())).collect();
     let mut audio: VecDeque<Sound> = VecDeque::new();
     let mut session: Option<Session> = None;
@@ -330,7 +333,6 @@ fn run(
     let mut poll = Instant::now();
     let began = Instant::now();
     let mut lost = None;
-    let mut off = false;
     loop {
         let msg = match events.recv_timeout(Duration::from_millis(25)) {
             Ok(event) => Some(event),
@@ -371,10 +373,6 @@ fn run(
                         return Err(anyhow!("{reason}"));
                     }
                     lost = Some(reason);
-                }
-                Some(Command::Media(Event::Off)) => {
-                    off = true;
-                    quit = true;
                 }
                 Some(Command::Begin {
                     display,
@@ -485,7 +483,7 @@ fn run(
                         }
                         let display = s.display;
                         let clip = session.take().unwrap();
-                        let _ = report.send(clip.publish(end)?);
+                        let _ = report.send(save(clip, end));
                         if let Some(screen) = screens.get_mut(&display)
                             && let Some((_, last)) = screen.samples.back()
                         {
@@ -523,23 +521,7 @@ fn run(
                 clip.incomplete = true;
                 clip.warned = Some("Recording interrupted. Partial video saved".into());
                 let end = clip.next_audio.max(clip.last_picture + 1_000_000);
-                let (partial, warned) = (clip.path.clone(), clip.warned.clone());
-                let saved = autoreleasepool(|_| clip.publish(end)).or_else(|e| {
-                    // Its fragments are still playable. List them now.
-                    match library::promote(&partial) {
-                        Ok(Some(path)) => Ok(Notice::Published(path, warned)),
-                        Ok(None) => Err(e),
-                        Err(io) => Err(e.context(io)),
-                    }
-                });
-                let _ = report.send(saved.unwrap_or_else(|e| {
-                    Notice::Declined(format!("Could not save the recording ({e:#})"))
-                }));
-            }
-            if off {
-                let _ = report.send(Notice::Off);
-            } else if stopped(&events) {
-                return Ok(());
+                let _ = report.send(save(clip, end));
             }
             return result;
         }
@@ -633,12 +615,6 @@ mod tests {
         );
         partial(&driver);
         assert!(matches!(next(&driver), Notice::Failed(r) if r == reason()));
-
-        // The person stops capture from the system menu.
-        let driver = record();
-        media(&driver, Event::Off);
-        partial(&driver);
-        assert!(matches!(next(&driver), Notice::Off));
 
         // A stream stops on its own, again and again.
         INTERRUPT_MS.store(2_500, Ordering::Relaxed);
