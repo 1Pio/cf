@@ -149,4 +149,4 @@ CI runs `cargo fmt`, Clippy, unit tests and an app build on macOS.
 
 ## License
 
-[MIT](LICENSE) covers cƒ. Rune, the speech runtime and the model keep their own licenses.
+[MIT](LICENSE) covers cƒ. Rune, the speech runtime, the model, and the GSAP and Inter files used by the demo film in `docs/demo/film` keep their own licenses.

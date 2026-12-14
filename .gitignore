@@ -8,3 +8,4 @@
 *.gguf
 *.safetensors
 .env*
+!/docs/media/demo.mp4
