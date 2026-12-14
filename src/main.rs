@@ -85,8 +85,9 @@ impl Recovery {
 enum Hold {
     /// Microphone or screen access is missing. Rechecked every few seconds.
     Access,
-    /// Another app owns the shortcut. Retried from the library.
-    Shortcut,
+    /// Another app owns the shortcut, or capture was stopped from the system
+    /// menu but could not be switched off. Retried from the library.
+    Retry,
 }
 
 fn service(
@@ -286,7 +287,7 @@ fn service(
                                 driver.stop();
                                 retiring = Some(driver);
                             }
-                            held = Some(Hold::Shortcut);
+                            held = Some(Hold::Retry);
                             status(root, &format!("Error · {e}"));
                         } else {
                             ready = true;
@@ -342,11 +343,15 @@ fn service(
                             phase = Phase::Hidden;
                         }
                         if matches!(notice, Notice::Off) {
-                            settings.armed = false;
-                            if let Err(e) = settings.save(root) {
-                                eprintln!("Could not turn capture off: {e}");
+                            let mut latest = Settings::load(root);
+                            latest.armed = false;
+                            if let Err(e) = latest.save(root) {
+                                held = Some(Hold::Retry);
+                                status(root, &format!("Error · Capture stopped ({e})"));
+                            } else {
+                                settings = latest;
+                                status(root, "Capture off");
                             }
-                            status(root, "Capture off");
                         } else {
                             status(root, "Reconnecting · Display or microphone changed");
                         }

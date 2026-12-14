@@ -190,6 +190,15 @@ fn default_mic() -> Option<String> {
     }
 }
 
+/// The microphone rides on one display's stream, and every clip needs it.
+/// Prefer a display that cannot be unplugged while another one is recorded.
+fn microphone_host(displays: &[u32], builtin: impl Fn(u32) -> bool, main: u32) -> Option<u32> {
+    let find = |id| displays.contains(&id).then_some(id);
+    (displays.iter().copied().find(|&id| builtin(id)))
+        .or_else(|| find(main))
+        .or_else(|| displays.first().copied())
+}
+
 /// Why nobody can be showing anything right now, if so. Capture rests then:
 /// it releases the microphone, which otherwise keeps the Mac from idle sleep.
 pub fn away() -> Option<&'static str> {
@@ -433,12 +442,14 @@ pub fn open(
         let content = snapshot(false)?;
         let excluded = exclude_self(&content)?;
         let displays = unsafe { content.displays() };
+        let ids: Vec<_> = streams.displays().collect();
+        let host = microphone_host(&ids, |id| CGDisplayIsBuiltin(id), CGMainDisplayID());
         for &(id, _, _) in &streams.topology {
             let screen = displays
                 .iter()
                 .find(|d| unsafe { d.displayID() == id })
                 .ok_or("A display changed while arming. Try again.")?;
-            let with_mic = streams.inputs.is_empty();
+            let with_mic = Some(id) == host;
             unsafe {
                 let filter = display_filter(&screen, &excluded);
                 let size = dimensions(screen.width(), screen.height(), filter.pointPixelScale())?;
@@ -628,10 +639,10 @@ define_class!(
         #[unsafe(method(stream:didStopWithError:))]
         fn stopped(&self, _stream: &SCStream, error: &NSError) {
             let output = self.ivars();
+            // Sent even after another failure, so the person's stop wins.
             if error.code() == SCStreamErrorCode::UserStopped.0 {
-                if output.live.swap(false, Ordering::AcqRel) {
-                    (output.send)(Event::Off);
-                }
+                output.live.store(false, Ordering::Release);
+                (output.send)(Event::Off);
             } else {
                 output.fail(error.localizedDescription().to_string());
             }
@@ -1008,6 +1019,15 @@ mod tests {
         a.ivars().fail("third".into());
         assert!(matches!(rx.try_recv(), Ok(Event::Error(s)) if s == "first"));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_microphone_rides_on_a_display_that_stays() {
+        let builtin = |id| id == 7;
+        assert_eq!(microphone_host(&[3, 7, 9], builtin, 9), Some(7));
+        assert_eq!(microphone_host(&[3, 9], builtin, 9), Some(9));
+        assert_eq!(microphone_host(&[3, 9], builtin, 1), Some(3));
+        assert_eq!(microphone_host(&[], builtin, 1), None);
     }
 
     #[test]
