@@ -388,37 +388,44 @@ pub fn open(
             let topology = topology().ok_or("No display")?;
             let ids: Vec<_> = topology.iter().map(|(id, _, _)| *id).collect();
             let running = live.clone();
-            std::thread::spawn(move || {
-                let start = crate::engine::clock();
-                for &display in &ids {
-                    send(Event::Video {
-                        display,
-                        ns: start,
-                        sample: frame.clone(),
-                    })
-                }
-                let mut ns = start;
-                let interrupt = crate::exercise::INTERRUPT_MS.load(Ordering::Relaxed) * 1_000_000;
-                while running.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(10));
-                    let now = crate::engine::clock();
-                    if interrupt > 0 && now - start >= interrupt {
-                        send(Event::Error("Screen capture stopped.".into()));
-                        return;
-                    }
-                    let count = ((now - ns) / 62500).min(16000);
-                    let pcm = (0..count)
-                        .map(|i| {
-                            ((((ns - start) / 62500 + i) as f64 * 0.1728).sin() * 1200.) as i16
-                        })
-                        .collect();
-                    send(Event::Audio { ns, pcm });
-                    ns += count * 62500;
+            std::thread::Builder::new()
+                .name("synthetic-input".into())
+                .spawn(move || {
+                    let start = crate::engine::clock();
                     for &display in &ids {
-                        send(Event::Idle { display, ns })
+                        send(Event::Video {
+                            display,
+                            ns: start,
+                            sample: frame.clone(),
+                        })
                     }
-                }
-            });
+                    let mut ns = start;
+                    let interrupt =
+                        crate::exercise::INTERRUPT_MS.load(Ordering::Relaxed) * 1_000_000;
+                    while running.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(10));
+                        let now = crate::engine::clock();
+                        if interrupt > 0 && now - start >= interrupt {
+                            send(Event::Error("Screen capture stopped.".into()));
+                            return;
+                        }
+                        let count = ((now - ns) / 62500).min(16000);
+                        let pcm = (0..count)
+                            .map(|i| {
+                                ((((ns - start) / 62500 + i) as f64 * 0.1728).sin() * 1200.) as i16
+                            })
+                            .collect();
+                        send(Event::Audio { ns, pcm });
+                        ns += count * 62500;
+                        if crate::exercise::MOVING.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        for &display in &ids {
+                            send(Event::Idle { display, ns })
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
             return Ok(Streams {
                 live,
                 inputs: vec![],

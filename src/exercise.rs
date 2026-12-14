@@ -217,6 +217,9 @@ pub fn live(root: &Path, app: &objc2_app_kit::NSApplication) -> Result<()> {
 
 /// Synthetic streams instead of devices. Set by `--rehearse` and by tests.
 pub static SYNTHETIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tests only: another thread feeds a changing screen, so the synthetic
+/// stream never reports it unchanged.
+pub static MOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Tests only: end each synthetic stream after this many milliseconds, the way
 /// a display reconfiguration ends a real one. Zero never interrupts.
 pub static INTERRUPT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -231,10 +234,7 @@ pub fn rehearsal() -> bool {
 // A fixed generated surface lets us exercise shortcut timing, host-time audio,
 // overlays, MP4 delivery and the library without recording private content.
 pub fn surface() -> Result<crate::streams::Frame> {
-    use objc2_core_foundation::CFRetained;
-    use objc2_core_media::*;
-    use std::ptr::{NonNull, null, null_mut};
-    let image = paint(1280, 720, |pixels, stride| {
+    frame(&*paint(1280, 720, |pixels, stride| {
         for y in 0..720 {
             for x in 0..1280 {
                 pixels[y * stride + x] = if (x / 64 + y / 64) % 2 == 0 {
@@ -244,12 +244,19 @@ pub fn surface() -> Result<crate::streams::Frame> {
                 };
             }
         }
-    })?;
+    })?)
+}
+
+/// Wraps generated pixels the way a display stream delivers them.
+pub fn frame(image: &objc2_core_video::CVPixelBuffer) -> Result<crate::streams::Frame> {
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_media::*;
+    use std::ptr::{NonNull, null, null_mut};
     // The sample retains its pixel buffer and format after creation.
     unsafe {
         let mut format = null();
         ensure!(
-            CMVideoFormatDescriptionCreateForImageBuffer(None, &image, NonNull::from(&mut format))
+            CMVideoFormatDescriptionCreateForImageBuffer(None, image, NonNull::from(&mut format))
                 == 0
         );
         let format = CFRetained::from_raw(NonNull::new(format.cast_mut()).context("format")?);
@@ -262,7 +269,7 @@ pub fn surface() -> Result<crate::streams::Frame> {
         ensure!(
             CMSampleBuffer::create_ready_with_image_buffer(
                 None,
-                &image,
+                image,
                 &format,
                 NonNull::from(&mut timing),
                 NonNull::from(&mut sample)

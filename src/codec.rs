@@ -448,15 +448,17 @@ impl Movie {
             self.update = ns;
         }
         let pressure = (1. - self.rate as f32 / 1_200_000.).clamp(0., 1.);
-        let Some(pixel) = self.focus.process(
-            source,
-            ns,
-            pointer,
-            pressure,
-            force || ns - self.last >= 950_000_000,
-            &self.ink,
-        )?
-        else {
+        let pixel = crate::engine::filtering(|| {
+            self.focus.process(
+                source,
+                ns,
+                pointer,
+                pressure,
+                force || ns - self.last >= 950_000_000,
+                &self.ink,
+            )
+        })?;
+        let Some(pixel) = pixel else {
             return Ok(());
         };
         let Some(packet) = self.encoder.compress(&pixel, ns)? else {

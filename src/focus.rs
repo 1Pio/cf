@@ -15,6 +15,14 @@ pub struct Pointer {
 }
 impl Pointer {
     pub fn read(display: u32) -> Self {
+        if crate::exercise::SYNTHETIC.load(std::sync::atomic::Ordering::Relaxed) {
+            // Tests never follow the real pointer.
+            return Self {
+                x: 0.5,
+                y: 0.5,
+                ..Self::default()
+            };
+        }
         let state = CGEventSourceStateID::CombinedSessionState;
         let loc = CGEvent::location(CGEvent::new(None).as_deref());
         let b = CGDisplayBounds(display);

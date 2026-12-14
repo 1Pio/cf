@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod bench;
 mod codec;
 mod engine;
 mod exercise;

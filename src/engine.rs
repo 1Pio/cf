@@ -26,6 +26,39 @@ use std::{
 
 const SAMPLE: u64 = 62_500; // nanoseconds per mono sample
 const SECOND: u64 = 1_000_000_000;
+/// Timings for `src/bench.rs`. Only test builds record them.
+#[cfg(test)]
+pub static SPANS: std::sync::Mutex<Vec<(&'static str, u64, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+pub fn span(name: &'static str, start: u64) {
+    #[cfg(test)]
+    SPANS.lock().unwrap().push((name, start, clock()));
+    #[cfg(not(test))]
+    let _ = (name, start);
+}
+/// The focus filter's CPU time in ns, for `src/bench.rs`.
+#[cfg(test)]
+pub static FILTER_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Runs the focus filter. Test builds add its CPU time to `FILTER_NS`.
+#[cfg(test)]
+pub fn filtering<T>(work: impl FnOnce() -> T) -> T {
+    let cpu = || {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    };
+    let start = cpu();
+    let out = work();
+    FILTER_NS.fetch_add(cpu() - start, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+#[cfg(not(test))]
+pub fn filtering<T>(work: impl FnOnce() -> T) -> T {
+    work()
+}
 pub fn clock() -> u64 {
     unsafe { (CMClock::host_time_clock().time().seconds() * 1e9).round() as u64 }
 }
@@ -75,12 +108,15 @@ pub fn arm(root: PathBuf) -> Driver {
     let live = Arc::new(AtomicBool::new(true));
     let streaming = live.clone();
     let input = tx.clone();
-    let worker = std::thread::spawn(move || {
-        let result = run(streaming, &root, input, events, &report);
-        if let Err(err) = result {
-            let _ = report.send(Notice::Failed(format!("{err:#}")));
-        }
-    });
+    let worker = std::thread::Builder::new()
+        .name("capture".into())
+        .spawn(move || {
+            let result = run(streaming, &root, input, events, &report);
+            if let Err(err) = result {
+                let _ = report.send(Notice::Failed(format!("{err:#}")));
+            }
+        })
+        .expect("Cannot start the capture thread");
     Driver {
         live,
         worker,
@@ -186,7 +222,9 @@ impl Session {
         } else {
             None
         };
+        let t = clock();
         let movie = Movie::begin(&path, &pixel, Pointer::read(display), encoder)?;
+        span("start.writer", t);
         Ok(Self {
             display,
             start,
@@ -279,7 +317,9 @@ impl Session {
                 self.movie.pcm(&[self.last_pcm; 2][..count as usize])?;
             }
         }
+        let t = clock();
         self.movie.finish(until - self.start)?;
+        span("stop.finish", t);
         let final_path = self
             .path
             .with_extension("")
@@ -389,7 +429,10 @@ fn run(
                         Session::new(root, display, ns, screen, &settings)
                     })();
                     match started {
-                        Ok(clip) => session = Some(clip),
+                        Ok(clip) => {
+                            span("start", ns);
+                            session = Some(clip)
+                        }
                         Err(e) => {
                             let _ = report.send(Notice::Declined(format!("{e:#}")));
                         }
@@ -472,6 +515,8 @@ fn run(
                         } else {
                             source
                         };
+                        span("stop.wait", end);
+                        let t = clock();
                         if tail > s.last_picture && end - tail >= 20_000 {
                             s.picture(screen, tail, true)?;
                             if s.last_picture < tail {
@@ -481,6 +526,7 @@ fn run(
                         }
                         let display = s.display;
                         let clip = session.take().unwrap();
+                        span("stop.last_frame", t);
                         let _ = report.send(save(clip, end));
                         if let Some(screen) = screens.get_mut(&display)
                             && let Some((_, last)) = screen.samples.back()

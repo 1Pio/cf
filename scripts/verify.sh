@@ -25,8 +25,14 @@ case ${1:-short} in
         done
         echo "Synthetic window snapshots in $out"
         exit 0 ;;
+    bench)
+        # Synthetic input through the real encoder, writer and a private
+        # pasteboard. Writes docs/performance/NAME.json and chart.svg.
+        CF_BENCH_DIR=docs/performance CF_BENCH_NAME="${2:-current}" \
+            cargo test --locked --release bench::end_to_end -- --ignored --nocapture
+        exit 0 ;;
     short|long|speech) ;;
-    *) echo "Usage: $0 [doctor|short|long|speech|ui]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [doctor|short|long|speech|ui|bench [name]]" >&2; exit 2 ;;
 esac
 cargo test --locked --release
 # Synthetic streams with the hardware encoder: an interruption mid-clip.
