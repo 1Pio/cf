@@ -34,8 +34,8 @@
         left: 0;
         right: 0;
         top: 0;
-        height: 64px;
-        background: linear-gradient(90deg, rgba(42, 45, 55, 0) 0%, #2a2d37 22%, #2a2d37 78%, rgba(42, 45, 55, 0) 100%);
+        height: 76px;
+        background: linear-gradient(90deg, rgba(42, 45, 55, 0) 0%, #444e62 22%, #2d3442 78%, rgba(42, 45, 55, 0) 100%);
       }
       #face {
         position: absolute;
@@ -45,22 +45,22 @@
       #mark {
         position: absolute;
         left: 50%;
-        top: 172px;
-        width: 132px;
-        height: 132px;
-        margin-left: -66px;
+        top: 140px;
+        width: 154px;
+        height: 154px;
+        margin-left: -77px;
         color: #f4f5f7;
       }
       #claim {
         position: absolute;
         left: 0;
         right: 0;
-        top: 330px;
+        top: 319px;
         text-align: center;
-        font-size: 68px;
+        font-size: 78px;
         line-height: 84px;
         font-weight: 520;
-        letter-spacing: -0.01em;
+        letter-spacing: -0.04em;
       }
       #ink {
         position: absolute;
@@ -72,7 +72,7 @@
         position: absolute;
         left: 0;
         right: 0;
-        top: 462px;
+        top: 466px;
         display: flex;
         justify-content: center;
         gap: 14px;
@@ -82,9 +82,9 @@
         width: 92px;
         height: 92px;
         border-radius: 18px;
-        background: linear-gradient(180deg, #2b2d34 0%, #202228 100%);
+        background: linear-gradient(180deg, #383e4b 0%, #232730 100%);
         box-shadow:
-          inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          inset 0 1px 0 rgba(255, 255, 255, 0.18),
           inset 0 -1px 0 rgba(0, 0, 0, 0.35),
           0 6px 0 #07080b,
           0 18px 28px rgba(0, 0, 0, 0.55);
@@ -143,7 +143,7 @@
         const TAU = 2 * PI;
         const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
         // Geometry follows src/eyes.rs: the black shape grows out of the notch's left edge.
-        const H = 64; // notch height in px
+        const H = 76; // notch height in px
         const UNIT = H / 32; // px per point
         const NOTCH_W = 346;
         const NOTCH_LEFT = 640 - NOTCH_W / 2;
@@ -219,18 +219,18 @@
           const b = document.getElementById("payoff").getBoundingClientRect();
           const x0 = b.left + 4;
           const x1 = b.right - 2;
-          const y = b.bottom - 6;
+          const y = b.bottom + 2;
           const pts = [];
           for (let i = 0; i <= 40; i++) {
             const u = i / 40;
-            pts.push([x0 + (x1 - x0) * u, y + 3 * Math.sin(u * PI * 1.3) - 5 * u + 1.5 * Math.sin(u * PI * 4.1)]);
+            pts.push([x0 + (x1 - x0) * u, y - 6 * Math.sin(u * PI * 0.95) - 2 * u + Math.sin(u * PI * 3)]);
           }
           let dPath = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
           for (let i = 1; i < pts.length; i++) dPath += ` L${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)}`;
           document.getElementById("ink-under").setAttribute("d", dPath);
         }
 
-        const ready = document.fonts ? Promise.all([document.fonts.load('520 68px "InterV"'), document.fonts.ready]) : Promise.resolve();
+        const ready = document.fonts ? Promise.all([document.fonts.load('520 78px "InterV"'), document.fonts.ready]) : Promise.resolve();
         ready.then(() => {
           const ctx = document.getElementById("face").getContext("2d");
           drawNotch(ctx);

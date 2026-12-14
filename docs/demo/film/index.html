@@ -12,18 +12,11 @@
       id="root"
       data-composition-id="main"
       data-start="0"
-      data-duration="30"
+      data-duration="28"
       data-width="1920"
       data-height="1080"
     >
       <div id="ground"></div>
-      <svg width="0" height="0" style="position: absolute" aria-hidden="true">
-        <filter id="mb" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
-          <feGaussianBlur id="mb-blur" stdDeviation="0 0" />
-        </filter>
-      </svg>
-
-      <!-- Everything the camera sees. Blurred as one layer on fast camera moves. -->
       <div id="scene">
         <div id="cam">
           <!-- The far end of the spectacle: the agent's remote dev box. -->
@@ -119,7 +112,6 @@
                     <div id="msgs">
                       <div class="me" id="m1">Add a pricing page</div>
                       <div class="ai" id="m2">Done. It’s live in your preview.</div>
-                      <div id="sent-slot"></div>
                       <div class="ai" id="reply"></div>
                       <div id="diff"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z" fill="none" stroke="#C9CCD3" stroke-width="1.8" stroke-linejoin="round" /><path d="M14 3v5h5" fill="none" stroke="#C9CCD3" stroke-width="1.8" stroke-linejoin="round" /></svg><span>pricing.tsx</span><span class="add">+3</span><span class="del">−5</span></div>
                     </div>
@@ -148,19 +140,19 @@
             </div>
           </div>
         </div>
-        <div id="flood"></div>
+
         <!-- The eyes, drawn in frame pixels so they stay sharp at any zoom. -->
         <canvas id="eyes" width="1920" height="1080"></canvas>
         <svg id="arc" viewBox="0 0 1920 1080" aria-hidden="true">
-          <path id="arc-path" fill="none" stroke="#fff" stroke-opacity=".32" stroke-width="2.2" stroke-dasharray="2 12" stroke-linecap="round" />
+          <path id="arc-path" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="4" stroke-dasharray="1 14" stroke-linecap="round" />
         </svg>
       </div>
 
       <!-- Frame-space layers. -->
       <div id="labels">
         <div class="label" id="label-mac">your Mac</div>
-        <div class="label" id="label-remote">GPT-6.3-Astra · remote dev box</div>
-        <div class="label small" id="label-size">502 KB</div>
+        <div class="label" id="label-remote">GPT-6.3-Astra<span>remote dev box</span></div>
+
       </div>
 
       <!-- The clip: big file object, then the chip in the chat, then the thing that travels. -->
@@ -218,6 +210,7 @@
           <path fill="#fff" d="M18 26c-1.5 2.9-4.2 4.6-7.7 4.6C5.1 30.6 2 26.9 2 21.9c0-5.6 3.6-9.6 9.1-9.6 3.8 0 6.5 2.1 6.5 4.3 0 1-.7 1.8-1.8 1.8-1.3 0-1.9-.9-2-2.1-.2-1.7-1.3-2.6-3-2.6-3.3 0-5.6 3.2-5.6 7.6 0 4.8 2.6 7.6 6.2 7.6 2.3 0 4.1-1.4 5.4-3.5zM20.7 14.9l.3-1.6 4.3-.4.4-2.1C26.6 5.4 29.6 2 34 2c2.6 0 4.2 1.3 4.2 2.8 0 1.1-.7 1.8-1.8 1.8-2.2 0-1.6-3.2-3.5-3.2-2.2 0-3.4 2.1-4.2 7.3l-.3 2.2h5.4l-.3 2h-5.4l-2.2 14.2c-.9 5.5-3.6 8.8-7.8 8.8-2.4 0-4.2-1.3-4.2-2.8 0-1 .7-1.8 1.7-1.8 2.1 0 1.6 3.1 3.5 3.1 2.2 0 3-2.4 3.8-7.8l2.1-13.7z" />
         </svg>
         <div id="claim"><span>Show</span> <span>it,</span> <span>say</span> <span>it,</span> <span>paste</span> <span>it</span></div>
+        <svg id="signature" viewBox="0 0 340 32"><path pathLength="1" stroke-dasharray="1" fill="none" stroke="var(--ink)" stroke-width="8" stroke-linecap="round" d="M6 21 Q132 4 252 11 L332 15"/></svg>
         <div class="keyrow" id="keys-end">
           <div class="key wide"><span class="sym">⌃</span><span class="word">control</span></div>
           <div class="key"><span class="letter">F</span></div>
