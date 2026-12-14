@@ -5,20 +5,24 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Show the bug. Say what you want. Paste the clip into GPT-6.3-Astra.</strong><br>
+<p align="center"><strong>Circle the thing. Say what you want. Paste the clip into GPT-6.3-Astra.</strong><br>
 A one-shortcut screen and voice recorder for macOS.</p>
 
 <p align="center">
   <a href="docs/media/demo.mp4"><img src="docs/media/demo.webp" alt="A developer deletes a long prompt, circles a misplaced Start trial button in red and draws an arrow under the price. They paste the 502 KB clip into Astra on a remote dev box. The button moves into place." width="880"></a>
 </p>
 
-- **Point as you talk.** Press **Control+F** to record your screen and voice. Hold **Control** and move to draw in red.
-- **Stop and paste.** Press **Control+F** again. The finished MP4 is on your clipboard. Press **⌘V** in your agent chat or a message to a teammate.
-- **Send it over a slow connection.** A 14-second clip of talking and drawing came to **502 KB**. Even with your agent on a remote dev box, a minute of video is only about **1.5 MB**.
+- Press `Control` + `F` to record your screen and voice.
+- Hold `Control` to draw with your cursor.
+- Press `Control` + `F` again. The finished MP4 immediately lands on your clipboard. 
+- Press `⌘` + `V` in your agent chat or a message to a teammate.
+
+A 14-second clip of talking and drawing came to **502 KB**. Even with your agent on a remote dev box, a minute of video is only about **1.5 MB**.
 
 ## Quick start
 
-cƒ (Context Frame) is an open-source macOS app. You'll need Apple silicon, macOS 15 or later, the Xcode command line tools and [stable Rust](https://rustup.rs). There's no notarized download yet. Build it from source and open it with these commands.
+cƒ (Context Frame) is an open-source macOS app.
+You'll need Apple silicon, macOS 15 or later, the Xcode command line tools and [stable Rust](https://rustup.rs). There's no notarized download yet. Build it from source and open it with these commands.
 
 ```sh
 git clone https://github.com/1Pio/cf
