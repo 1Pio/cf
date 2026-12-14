@@ -1,12 +1,12 @@
 //! Content-aware prefilter for screen video. Static glyphs and small edits need
 //! different treatment from a large photographic background moving on scroll.
 use anyhow::{Context, Result, ensure};
-use objc2_core_foundation::CFRetained;
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
 use objc2_core_graphics::*;
 use objc2_core_video::*;
 use std::ptr::{NonNull, null_mut};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Pointer {
     pub x: f32,
     pub y: f32,
@@ -91,10 +91,53 @@ pub fn paint(
         } == 0,
         "Cannot allocate frame"
     );
+    fill(raw, write)
+}
+
+/// Recycled frames: no fresh pages to fault in for every picture. Not
+/// IOSurface-backed on purpose. VideoToolbox then converts colour exactly as
+/// before; its hardware path rounds differently and costs a little quality.
+fn surfaces(w: usize, h: usize) -> Result<CFRetained<CVPixelBufferPool>> {
+    let number = |n: usize| CFNumber::new_i64(n as i64);
+    let attributes = unsafe {
+        CFDictionary::<CFString, CFNumber>::from_slices(
+            &[
+                kCVPixelBufferPixelFormatTypeKey,
+                kCVPixelBufferWidthKey,
+                kCVPixelBufferHeightKey,
+            ],
+            &[
+                &number(kCVPixelFormatType_32BGRA as usize),
+                &number(w),
+                &number(h),
+            ],
+        )
+    };
+    let mut raw = null_mut();
+    ensure!(
+        unsafe {
+            CVPixelBufferPool::create(
+                None,
+                None,
+                Some(attributes.as_opaque()),
+                NonNull::from(&mut raw),
+            )
+        } == 0,
+        "Cannot allocate frames"
+    );
+    Ok(unsafe { CFRetained::from_raw(NonNull::new(raw).context("Missing frames")?) })
+}
+
+fn fill(
+    raw: *mut CVPixelBuffer,
+    write: impl FnOnce(&mut [u32], usize),
+) -> Result<CFRetained<CVPixelBuffer>> {
     let buf = unsafe { CFRetained::from_raw(NonNull::new(raw).context("Missing surface")?) };
+    let h = CVPixelBufferGetHeight(&buf);
     let lock = Lock::new(&buf, CVPixelBufferLockFlags::empty())?;
     let stride = CVPixelBufferGetBytesPerRow(&buf) / 4;
-    // Unique, newly allocated output, never handed to the encoder before unlock.
+    // Unique output, not handed to the encoder before unlock. A recycled
+    // frame is only reissued after the encoder has released it.
     let pixels = unsafe {
         std::slice::from_raw_parts_mut(CVPixelBufferGetBaseAddress(&buf).cast(), stride * h)
     };
@@ -117,9 +160,15 @@ pub struct Focus {
     h: usize,
     cols: usize,
     cells: Vec<Cell>,
+    frames: CFRetained<CVPixelBufferPool>,
+    /// Luma samples of the frame being considered, per cell.
+    seen: Vec<[u8; 64]>,
     last: u64,
     previous: Pointer,
     moving: bool,
+    /// The capture loop offers the same frame until one is taken. Identical
+    /// inputs get the identical answer without another look at the pixels.
+    declined: Option<(u64, Pointer, u32)>,
 }
 
 fn luma(p: u32) -> u8 {
@@ -134,9 +183,10 @@ fn blend(a: u32, b: u32, k: u32) -> u32 {
     channel(0x00ff00ff) | (((a >> 8 & 255) * (256 - k) + (b >> 8 & 255) * k) & 0xff00) | 0xff000000
 }
 impl Focus {
-    pub fn new(w: usize, h: usize) -> Self {
+    pub fn new(w: usize, h: usize) -> Result<Self> {
         let cols = w.div_ceil(TILE);
-        Self {
+        Ok(Self {
+            frames: surfaces(w, h)?,
             w,
             h,
             cols,
@@ -150,10 +200,12 @@ impl Focus {
                 };
                 cols * h.div_ceil(TILE)
             ],
+            seen: vec![[0; 64]; cols * h.div_ceil(TILE)],
             last: 0,
             previous: Pointer::default(),
             moving: false,
-        }
+            declined: None,
+        })
     }
     pub fn process(
         &mut self,
@@ -174,6 +226,10 @@ impl Focus {
                 && h % 2 == 0,
             "Display geometry changed"
         );
+        let offer = (ns, p, pressure.to_bits());
+        if !force && self.declined == Some(offer) {
+            return Ok(None);
+        }
         let lock = Lock::new(source, CVPixelBufferLockFlags::ReadOnly)?;
         let src = lock.pixels();
         let stride = CVPixelBufferGetBytesPerRow(source) / 4;
@@ -182,21 +238,28 @@ impl Focus {
             + (p.y - self.previous.y).abs() * h as f32
             > 0.5;
         let dt = ns.saturating_sub(self.last) as f32 / 1e9;
+        // Compare against the last *encoded* grid. Skipping a frame never erases
+        // a change that should be visible at the next opportunity. Visit the
+        // samples row by row, the order they are in memory.
+        let mut counts = vec![(0u32, 0u32); self.cells.len()];
+        for (i, y) in (0..h.div_ceil(TILE) * TILE).step_by(4).enumerate() {
+            let line = &src[y.min(h - 1) * stride..];
+            let (band, r) = (i / 8 * cols, i % 8 * 8);
+            for (cell, x) in (band..band + cols).zip((0..w).step_by(TILE)) {
+                let (last, seen) = (&self.cells[cell].last, &mut self.seen[cell]);
+                let (diff, edge) = &mut counts[cell];
+                for q in 0..8 {
+                    let sx = (x + q * 4).min(w - 2);
+                    let v = luma(line[sx]);
+                    seen[r + q] = v;
+                    *diff += u32::from(v.abs_diff(last[r + q]) > 10);
+                    *edge += u32::from(v.abs_diff(luma(line[sx + 1])) > 34);
+                }
+            }
+        }
         let mut active = 0;
         let mut edit = false;
-        // Compare against the last *encoded* grid. Skipping a frame never erases
-        // a change that should be visible at the next opportunity.
-        for (i, c) in self.cells.iter_mut().enumerate() {
-            let (x, y) = (i % cols * TILE, i / cols * TILE);
-            let mut diff = 0;
-            let mut edge = 0;
-            for (k, &last) in c.last.iter().enumerate() {
-                let sx = (x + k % 8 * 4).min(w - 2);
-                let j = (y + k / 8 * 4).min(h - 1) * stride + sx;
-                let v = luma(src[j]);
-                diff += u32::from(v.abs_diff(last) > 10);
-                edge += u32::from(v.abs_diff(luma(src[j + 1])) > 34);
-            }
+        for (c, &(diff, edge)) in self.cells.iter_mut().zip(&counts) {
             c.change = diff as f32 / 64.;
             c.edges = (edge as f32 / 6.).min(1.);
             active += usize::from(diff >= 5);
@@ -213,13 +276,15 @@ impl Focus {
             20. - pressure * 9.
         };
         if !force && !click && !settled && (dt < 0.93 / fps || (!edit && !cursor && dt < 0.25)) {
+            self.declined = Some(offer);
             return Ok(None);
         }
+        self.declined = None;
         self.last = ns;
         self.previous = p;
         self.moving = moving;
         let decay = (-dt / 0.56).exp();
-        for (i, c) in self.cells.iter_mut().enumerate() {
+        for (i, (c, seen)) in self.cells.iter_mut().zip(&self.seen).enumerate() {
             let (x, y) = (i % cols * TILE, i / cols * TILE);
             let (dx, dy) = (
                 (x + 16) as f32 - p.x * w as f32,
@@ -241,10 +306,7 @@ impl Focus {
             } else {
                 c.smooth * 0.45 + target * 0.55
             };
-            for k in 0..64 {
-                c.last[k] =
-                    luma(src[(y + k / 8 * 4).min(h - 1) * stride + (x + k % 8 * 4).min(w - 2)]);
-            }
+            c.last = *seen;
         }
         // Bilinear weights across the grid avoid a visible rectangular ROI.
         let rows = self.cells.len() / cols;
@@ -254,21 +316,52 @@ impl Focus {
             let i = n.saturating_sub(TILE / 2);
             (i / TILE, (i % TILE) as f32 / TILE as f32)
         };
-        let output = paint(w, h, |dst, step| {
+        let mut raw = null_mut();
+        ensure!(
+            unsafe {
+                CVPixelBufferPool::create_pixel_buffer(None, &self.frames, NonNull::from(&mut raw))
+            } == 0,
+            "Cannot allocate frame"
+        );
+        let output = fill(raw, |dst, step| {
+            let mut column = vec![0.; cols + 1];
             for y in (0..h).step_by(2) {
                 let (v, fy) = offset(y);
-                let col = |x| value(x, v) * (1. - fy) + value(x, v + 1) * fy;
-                for x in (0..w).step_by(2) {
-                    let (u, fx) = offset(x);
-                    let k = ((col(u) * (1. - fx) + col(u + 1) * fx) * 256.) as u32;
-                    let j = y * stride + x;
-                    let t = y * step + x;
-                    let (a, b, c, d) = (src[j], src[j + 1], src[j + stride], src[j + stride + 1]);
-                    let m = mean(mean(a, b), mean(c, d));
-                    dst[t] = blend(a, m, k);
-                    dst[t + 1] = blend(b, m, k);
-                    dst[t + step] = blend(c, m, k);
-                    dst[t + step + 1] = blend(d, m, k);
+                for (u, c) in column.iter_mut().enumerate() {
+                    *c = value(u, v) * (1. - fy) + value(u, v + 1) * fy;
+                }
+                let (top, bottom) = (&src[y * stride..][..w], &src[(y + 1) * stride..][..w]);
+                let (out, below) = dst[y * step..].split_at_mut(step);
+                let (out, below) = (&mut out[..w], &mut below[..w]);
+                let mut x = 0;
+                while x < w {
+                    // Pixels up to the next cell centre share two column weights.
+                    let (u, _) = offset(x);
+                    let end = (TILE / 2 + TILE * (u + 1)).min(w);
+                    if column[u] == 0. && column[u + 1] == 0. {
+                        for i in x..end {
+                            out[i] = top[i] | 0xff000000;
+                            below[i] = bottom[i] | 0xff000000;
+                        }
+                    } else {
+                        let blocks = (top[x..end].as_chunks().0.iter())
+                            .zip(bottom[x..end].as_chunks().0)
+                            .zip(out[x..end].as_chunks_mut().0)
+                            .zip(below[x..end].as_chunks_mut().0);
+                        for (j, (((&[a, b], &[c, d]), o), l)) in blocks.enumerate() {
+                            if a == b && a == c && a == d {
+                                // A flat block is its own mean.
+                                (*o, *l) = ([a | 0xff000000; 2], [a | 0xff000000; 2]);
+                                continue;
+                            }
+                            let fx = offset(x + 2 * j).1;
+                            let k = ((column[u] * (1. - fx) + column[u + 1] * fx) * 256.) as u32;
+                            let m = mean(mean(a, b), mean(c, d));
+                            *o = [blend(a, m, k), blend(b, m, k)];
+                            *l = [blend(c, m, k), blend(d, m, k)];
+                        }
+                    }
+                    x = end;
                 }
             }
             ink.draw(dst, step, w, h);
@@ -300,7 +393,7 @@ mod tests {
             }
         })
         .unwrap();
-        let mut f = Focus::new(w, h);
+        let mut f = Focus::new(w, h).unwrap();
         let cursor = Pointer {
             x: 0.1,
             y: 0.5,

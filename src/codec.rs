@@ -38,6 +38,9 @@ struct Mux {
     audio: Retained<AVAssetWriterInput>,
     format: CFRetained<CMFormatDescription>,
     audio_count: u64,
+    /// The AAC encoder works on 1024-sample frames. Handing it whole frames
+    /// instead of each small microphone packet saves most of its wakeups.
+    queued: Vec<i16>,
 }
 
 impl Mux {
@@ -123,6 +126,7 @@ impl Mux {
                 audio,
                 format,
                 audio_count: 0,
+                queued: Vec::with_capacity(2048),
             })
         }
     }
@@ -147,6 +151,14 @@ impl Mux {
         Ok(())
     }
     fn pcm(&mut self, pcm: &[i16]) -> Result<()> {
+        self.queued.extend_from_slice(pcm);
+        if self.queued.len() < 1024 {
+            return Ok(());
+        }
+        self.flush()
+    }
+    fn flush(&mut self) -> Result<()> {
+        let pcm = &self.queued[..];
         if pcm.is_empty() {
             return Ok(());
         }
@@ -196,6 +208,7 @@ impl Mux {
             self.append(&self.audio, &packet)?;
             self.audio_count += pcm.len() as u64;
         }
+        self.queued.clear();
         Ok(())
     }
     fn video(&self, frame: &CMSampleBuffer, ns: u64, until: u64) -> Result<()> {
@@ -220,7 +233,8 @@ impl Mux {
             self.append(&self.video, &packet)
         }
     }
-    fn finish(self, end: u64) -> Result<()> {
+    fn finish(mut self, end: u64) -> Result<()> {
+        self.flush()?;
         unsafe {
             self.file.endSessionAtSourceTime(time(end));
             self.video.markAsFinished();
@@ -407,7 +421,7 @@ impl Movie {
             CVPixelBufferGetWidth(source),
             CVPixelBufferGetHeight(source),
         );
-        let mut focus = Focus::new(w, h);
+        let mut focus = Focus::new(w, h)?;
         let first = focus
             .process(source, 0, pointer, 0.0, true, &Ink::default())?
             .context("Missing first frame")?;
