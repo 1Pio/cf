@@ -9,3 +9,4 @@
 *.safetensors
 .env*
 !/docs/media/demo.mp4
+/docs/performance/current.json

@@ -90,6 +90,8 @@ Report security issues privately following [SECURITY.md](SECURITY.md).
 
 cƒ targets **under 50 MB for 30 minutes**. Dense motion can cost detail or frames, and the file can still exceed the target. cƒ keeps oversized clips and shows a warning.
 
+In a test that scrolls the screen continuously and draws on it every few seconds, recording uses about **7% of one CPU core**, half of what it used before. The clip reaches the clipboard about **26 ms** after the stop command. The test feeds a generated screen and tone through the real recording pipeline on an M5 Pro. See [how it is measured, the chart and the before and after results](docs/performance/).
+
 <details>
 <summary>Long recordings, stop time and idle use</summary>
 
@@ -144,6 +146,7 @@ These checks use synthetic inputs. They never record your screen or microphone. 
 | `cargo test --locked --release` | Run the unit tests. |
 | `scripts/verify.sh short` | Run tests and decode generated clips with FFmpeg, including a recording killed mid-write. |
 | `scripts/verify.sh long` | Check that each of three 30-minute clips stays under 50,000,000 bytes and decodes correctly. Takes about eight minutes. |
+| `scripts/verify.sh bench [name]` | Measure CPU, start and stop time and clip size while recording a generated screen. Writes `docs/performance/<name>.json` and redraws the chart. Takes about three minutes. |
 | `scripts/verify.sh ui` | Capture window snapshots in light and dark mode. |
 | `scripts/verify.sh speech` | Test the installed speech model with a synthesized voice. |
 
