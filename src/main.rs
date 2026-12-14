@@ -85,9 +85,8 @@ impl Recovery {
 enum Hold {
     /// Microphone or screen access is missing. Rechecked every few seconds.
     Access,
-    /// Another app owns the shortcut, or capture was stopped from the system
-    /// menu but could not be switched off. Retried from the library.
-    Retry,
+    /// Another app owns the shortcut. Retried from the library.
+    Shortcut,
 }
 
 fn service(
@@ -169,6 +168,12 @@ fn service(
                 poll = Instant::now();
                 refresh(false);
                 let mut next = Settings::load(root);
+                // Keep capture off until that is saved. Then the library shows it.
+                off |= streams::STOPPED.swap(false, std::sync::atomic::Ordering::AcqRel);
+                if off {
+                    next.armed = false;
+                    off = next.save(root).is_err();
+                }
                 if key_check {
                     next.clipboard = false;
                     next.transcribe = false;
@@ -241,10 +246,7 @@ fn service(
                     away.map(|why| format!("Paused · {why}"))
                 };
                 if retiring.as_ref().is_some_and(engine::Driver::stopped) {
-                    // A system stop can queue behind the notice that retired it.
-                    off |= retiring
-                        .take()
-                        .is_some_and(|d| d.rx.try_iter().any(|n| matches!(n, Notice::Off)));
+                    retiring = None;
                     if let Some(label) = &rest {
                         status(root, label);
                     }
@@ -276,7 +278,6 @@ fn service(
                 } else if active.is_none()
                     && retiring.is_none()
                     && held.is_none()
-                    && !off
                     && recovery.due(Instant::now())
                 {
                     if recovery.failures == 0 {
@@ -293,7 +294,7 @@ fn service(
                                 driver.stop();
                                 retiring = Some(driver);
                             }
-                            held = Some(Hold::Retry);
+                            held = Some(Hold::Shortcut);
                             status(root, &format!("Error · {e}"));
                         } else {
                             ready = true;
@@ -339,20 +340,16 @@ fn service(
                         animate = Instant::now();
                         status(root, &format!("Error · {error}"));
                     }
-                    // Both end the worker before a clip can start. A shortcut
+                    // The worker ends before a clip can start. A shortcut
                     // pressed meanwhile started nothing.
-                    Notice::Changed | Notice::Off => {
+                    Notice::Changed => {
                         retiring = active.take();
                         ready = false;
                         keys.enable(false)?;
                         if matches!(phase, Phase::Recording | Phase::Saving) {
                             phase = Phase::Hidden;
                         }
-                        if matches!(notice, Notice::Off) {
-                            off = true;
-                        } else {
-                            status(root, "Reconnecting · Display or microphone changed");
-                        }
+                        status(root, "Reconnecting · Display or microphone changed");
                     }
                     Notice::Published(path, warning) => {
                         if key_check && let (Some(start), Some(end)) = (began, stopped) {
@@ -390,17 +387,6 @@ fn service(
                         }
                         animate = Instant::now();
                     }
-                }
-            }
-            if std::mem::take(&mut off) {
-                let mut latest = Settings::load(root);
-                latest.armed = false;
-                if let Err(e) = latest.save(root) {
-                    held = Some(Hold::Retry);
-                    status(root, &format!("Error · Capture stopped ({e})"));
-                } else {
-                    settings = latest;
-                    status(root, "Capture off");
                 }
             }
             while let Ok(action) = keys.events.try_recv() {

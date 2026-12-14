@@ -50,11 +50,13 @@ pub enum Event {
         display: u32,
         reason: String,
     },
-    /// The person stopped capture in the system's screen sharing menu.
-    Off,
 }
 
 type Sender = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// The person stopped capture from the system's screen sharing menu. The
+/// recorder reads this directly, so the stop holds whatever the worker does.
+pub static STOPPED: AtomicBool = AtomicBool::new(false);
 
 struct Input {
     stream: Retained<SCStream>,
@@ -577,6 +579,17 @@ impl Output {
         }
     }
 
+    fn ended(&self, code: isize, message: String) {
+        if code == SCStreamErrorCode::UserStopped.0 {
+            STOPPED.store(true, Ordering::Release);
+            if self.live.swap(false, Ordering::AcqRel) {
+                (self.send)(Event::Error("Capture stopped from the menu bar.".into()));
+            }
+        } else {
+            self.fail(message);
+        }
+    }
+
     fn event(
         &self,
         stream: &SCStream,
@@ -639,13 +652,7 @@ define_class!(
         #[unsafe(method(stream:didStopWithError:))]
         fn stopped(&self, _stream: &SCStream, error: &NSError) {
             let output = self.ivars();
-            // Sent even after another failure, so the person's stop wins.
-            if error.code() == SCStreamErrorCode::UserStopped.0 {
-                output.live.store(false, Ordering::Release);
-                (output.send)(Event::Off);
-            } else {
-                output.fail(error.localizedDescription().to_string());
-            }
+            output.ended(error.code(), error.localizedDescription().to_string());
         }
     }
     unsafe impl SCStreamOutput for ContextFrameOutput {
@@ -1018,6 +1025,23 @@ mod tests {
         c.ivars().fail("second".into());
         a.ivars().fail("third".into());
         assert!(matches!(rx.try_recv(), Ok(Event::Error(s)) if s == "first"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_stop_from_the_menu_bar_ends_every_stream_and_is_remembered() {
+        let (tx, rx) = mpsc::channel();
+        let send: Sender = Arc::new(move |e| tx.send(e).unwrap());
+        let live = Arc::new(AtomicBool::new(true));
+        let a = ContextFrameOutput::new(1, true, send.clone(), live.clone());
+        let b = ContextFrameOutput::new(2, false, send, live.clone());
+        b.ivars()
+            .ended(SCStreamErrorCode::UserStopped.0, "stopped".into());
+        a.ivars()
+            .ended(SCStreamErrorCode::UserStopped.0, "stopped".into());
+        assert!(STOPPED.swap(false, Ordering::AcqRel));
+        assert!(!live.load(Ordering::Acquire));
+        assert!(matches!(rx.try_recv(), Ok(Event::Error(_))));
         assert!(rx.try_recv().is_err());
     }
 
