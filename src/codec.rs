@@ -112,6 +112,9 @@ impl Mux {
             // movie clock can round a sub-millisecond final edit down.
             file.setMovieTimeScale(240_000);
             video.setMediaTimeScale(60_000);
+            // Fragments keep an interrupted recording playable up to the last
+            // two seconds. Finishing still writes one ordinary, compact movie.
+            file.setMovieFragmentInterval(CMTime::new(2, 1));
             ensure!(file.startWriting(), "MP4 start failed: {:?}", file.error());
             file.startSessionAtSourceTime(time(0));
             Ok(Self {

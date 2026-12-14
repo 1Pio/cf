@@ -787,6 +787,8 @@ fn render(s: &State, cx: &mut Cx<State>) -> El {
         "Ready" => ("Ready", rune::oklch(0.733, 0.182, 151.)),
         "Recording" | "Error" => (message, rune::oklch(0.655, 0.215, 27.)),
         _ if !s.settings.armed => ("Off", t.text_secondary),
+        "Paused" => ("Paused", t.text_secondary),
+        "Reconnecting" => ("Reconnecting…", tok::accent(3, dark)),
         _ if message.starts_with("Saving") => ("Saving…", tok::accent(3, dark)),
         _ => ("Preparing…", tok::accent(3, dark)),
     };

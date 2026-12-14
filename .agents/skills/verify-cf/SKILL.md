@@ -10,7 +10,7 @@ Run from the repository root. Use a Mac with Xcode, Rust, FFmpeg and a hardware 
 | Surface | Drive | Inspect |
 | --- | --- | --- |
 | Prerequisites | `scripts/verify.sh doctor` | Tool versions and signature if built |
-| Timing and pen | `scripts/verify.sh short` | Release tests, MP4 decode and track times. The generated box and arrow fade between 4.8 and 5.22 s |
+| Timing, pen and recovery | `scripts/verify.sh short` | Release tests, MP4 decode and track times. The generated box and arrow fade between 4.8 and 5.22 s. A synthetic stream interrupted mid-clip saves an `.incomplete.mp4` and re-arms twice. A generated recording killed mid-write still decodes |
 | Attachment budget | `scripts/verify.sh long` | Each mixed and continuous synthetic file decodes under 50,000,000 bytes with both tracks at zero and 1800 seconds |
 | Speech | `scripts/verify.sh speech` | A generated phrase about a blue button, written via the local journal. Requires the optional model installed beforehand |
 | Light and dark windows | `scripts/verify.sh ui` | Generated access, permission recovery, preferences, activation, empty, populated, settings and transcript views with the cƒ mark. Tooling is excluded from the normal app |
@@ -22,6 +22,10 @@ Run from the repository root. Use a Mac with Xcode, Rust, FFmpeg and a hardware 
 ## Isolated setup check
 
 With permission to open the real microphone and display streams, quit any existing cƒ process, create the parent `artifacts` directory and run `open -n "dist/cƒ.app" --args --live-setup "$PWD/artifacts/welcome-$(date +%s)"`. This uses a fresh library with automatic copy and transcription disabled. OS permissions still belong to the app. Do not reset them. Verify the welcome page comes first, **Not now** leaves capture off, and **Set up recording** returns to the welcome screen. Grant the requested access, check the native switch and both menus, and go back and forward. Titles and primary actions should stay level. Choose **Activate** and verify that the library appears after readiness. The setup check exits after 120 seconds. It does not save a clip unless you also use the recording shortcut. Follow the live check cleanup below if you do. Verify an already configured library still opens directly with its prior preferences.
+
+## Interruptions and resting
+
+Capture must survive routine system events without a person. In a rehearsal or live session, check that the status moves through **Reconnecting** back to **Ready** after a display mode change, a system screenshot (Cmd+Shift+4), unplugging a display or switching the default microphone, and that a clip in progress is saved, never lost. Locking the screen, display sleep and fast user switching show **Paused** and release the microphone (the orange indicator disappears and `pmset -g assertions` no longer lists a `BuiltInMicrophoneDevice` sleep assertion). Unlocking re-arms within about two seconds. A crash or `kill -9` during a clip leaves a `.partial.mp4` that the next launch lists as incomplete and plays up to its last two seconds.
 
 ## Rehearsal
 

@@ -165,6 +165,24 @@ impl Recordings {
     }
 }
 
+/// A crash or power loss mid-clip leaves a `.partial.mp4`. Movie fragments
+/// keep it playable up to its last two seconds, so list it as incomplete.
+/// Call only under the recorder lock, before any new clip can begin.
+pub fn recover(root: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((id, "partial.mp4")) = name.to_str().and_then(recording_name) else {
+            continue;
+        };
+        let target = root.join(format!("{id}.incomplete.mp4"));
+        if entry.file_type()?.is_file() && !target.exists() {
+            fs::rename(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 fn expired(name: &str, now: u64, settings: &Settings) -> bool {
     let Some((id, ext)) = recording_name(name) else {
         return false;
@@ -243,6 +261,29 @@ mod tests {
         Recordings::open(&root)?;
         Recordings::open(&root)?;
         assert_eq!(total(&root), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_clips_are_listed_as_incomplete() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("cf-recover-{}-{}", std::process::id(), now_ms()));
+        fs::create_dir(&root)?;
+        fs::write(root.join("1700000000001.partial.mp4"), b"fragment")?;
+        fs::write(root.join("1700000000002.partial.mp4"), b"new")?;
+        fs::write(root.join("1700000000002.incomplete.mp4"), b"kept")?;
+        fs::write(root.join("notes.partial.mp4"), b"unrelated")?;
+        recover(&root)?;
+        assert_eq!(
+            fs::read(root.join("1700000000001.incomplete.mp4"))?,
+            b"fragment"
+        );
+        assert!(!root.join("1700000000001.partial.mp4").exists());
+        assert_eq!(
+            fs::read(root.join("1700000000002.incomplete.mp4"))?,
+            b"kept"
+        );
+        assert!(root.join("notes.partial.mp4").exists());
         Ok(())
     }
 

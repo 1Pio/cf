@@ -29,6 +29,8 @@ case ${1:-short} in
     *) echo "Usage: $0 [doctor|short|long|speech|ui]" >&2; exit 2 ;;
 esac
 cargo test --locked --release
+# Synthetic streams with the hardware encoder: an interruption mid-clip.
+cargo test --locked --release an_interrupted_stream -- --ignored
 scripts/build-app.sh
 mkdir -p artifacts
 out=$(mktemp -d "$PWD/artifacts/verify.XXXXXX")
@@ -48,7 +50,15 @@ exercise(){
 case ${1:-short} in
     short)
         exercise still 2
-        exercise pen 7 ;;
+        exercise pen 7
+        # Kill a long encode mid-write. Fragments must keep the head playable.
+        target/release/context-frame --exercise "$out/killed.mp4" 1800 motion &
+        sleep 2
+        kill -9 $! 2>/dev/null || true
+        wait $! 2>/dev/null || true
+        ffprobe -v error -of csv=p=0 -select_streams v -show_entries stream=duration "$out/killed.mp4" |
+            awk '{ exit !($1 >= 2) }'
+        ffmpeg -v error -xerror -i "$out/killed.mp4" -f null - ;;
     long)
         exercise hevc 1800
         exercise motion 1800
