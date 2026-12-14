@@ -45,6 +45,8 @@ pub enum Notice {
     Ready,
     Changed,
     Failed(String),
+    /// The shortcut could not start a clip. Capture stays armed.
+    Declined(String),
     Published(PathBuf, Option<String>),
 }
 pub struct Driver {
@@ -319,7 +321,7 @@ fn run(
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(_) => break,
         };
-        let quit = matches!(msg, Some(Command::Shutdown));
+        let mut quit = matches!(msg, Some(Command::Shutdown));
         let result = autoreleasepool(|_| -> Result<()> {
             match msg {
                 Some(Command::Media(Event::Video {
@@ -352,18 +354,23 @@ fn run(
                     ns,
                     settings,
                 }) => {
-                    ensure!(ready && session.is_none(), "Capture is not ready");
-                    ensure!(
-                        audio.front().is_some_and(|s| s.ns <= ns),
-                        "Microphone was not ready at the shortcut"
-                    );
-                    session = Some(Session::new(
-                        root,
-                        display,
-                        ns,
-                        screens.get_mut(&display).context("Display disconnected")?,
-                        &settings,
-                    )?);
+                    // A clip that cannot start is reported, never fatal to the
+                    // prepared streams that the next press will need.
+                    let started = (|| {
+                        ensure!(ready && session.is_none(), "Capture is not ready");
+                        ensure!(
+                            audio.front().is_some_and(|s| s.ns <= ns),
+                            "Microphone was not ready at the shortcut"
+                        );
+                        let screen = screens.get_mut(&display).context("Display disconnected")?;
+                        Session::new(root, display, ns, screen, &settings)
+                    })();
+                    match started {
+                        Ok(clip) => session = Some(clip),
+                        Err(e) => {
+                            let _ = report.send(Notice::Declined(format!("{e:#}")));
+                        }
+                    }
                 }
                 Some(Command::End(ns)) => {
                     if let Some(s) = &mut session {
@@ -383,7 +390,9 @@ fn run(
             let now = clock();
             let audio_end = audio.back().map_or(0, Sound::end);
             let fresh = audio_end.abs_diff(now) < 500_000_000;
-            if !ready && fresh && screens.values().all(|d| !d.samples.is_empty()) {
+            // A sleeping secondary display has no picture yet. It becomes
+            // recordable with its first frame, so it must not block the others.
+            if !ready && fresh && screens.values().any(|d| !d.samples.is_empty()) {
                 ready = true;
                 let _ = report.send(Notice::Ready);
             }
@@ -467,12 +476,11 @@ fn run(
             if poll.elapsed() >= Duration::from_millis(750) {
                 poll = Instant::now();
                 ensure!(!ready || fresh, "Microphone stopped delivering audio");
-                if streams.changed() {
-                    if session.is_some() {
-                        return Err(anyhow!("Display or microphone changed during recording"));
-                    }
+                // A new default microphone or an unrelated display must not cut
+                // a clip short. Prepare the new topology after it is saved.
+                if session.is_none() && streams.changed() {
                     let _ = report.send(Notice::Changed);
-                    return Err(anyhow!("Devices changed"));
+                    quit = true;
                 }
             }
             Ok(())
@@ -511,6 +519,47 @@ mod tests {
         both.extend(packet.slice(split, end));
         assert_eq!(both, packet.slice(start, end));
     }
+    /// Synthetic streams and the hardware encoder. No device or screen access.
+    #[test]
+    #[ignore = "needs a hardware HEVC encoder; run by scripts/verify.sh"]
+    fn an_interrupted_stream_saves_the_clip_and_rearming_recovers() {
+        use crate::exercise::{INTERRUPT_MS, SYNTHETIC};
+        SYNTHETIC.store(true, Ordering::Relaxed);
+        INTERRUPT_MS.store(2_500, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("cf-recover-{}", library::now_ms()));
+        std::fs::create_dir(&root).unwrap();
+        let settings = Settings {
+            clipboard: false,
+            transcribe: false,
+            ..Settings::default()
+        };
+        let next = |d: &Driver| d.rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        let display = objc2_core_graphics::CGMainDisplayID();
+        for attempt in 0..2 {
+            let driver = arm(root.clone());
+            assert!(matches!(next(&driver), Notice::Ready), "attempt {attempt}");
+            driver
+                .tx
+                .send(Command::Begin {
+                    display,
+                    ns: clock(),
+                    settings: settings.clone(),
+                })
+                .unwrap();
+            let Notice::Published(path, Some(warning)) = next(&driver) else {
+                panic!("expected the partial clip first");
+            };
+            assert!(warning.contains("interrupted"), "{warning}");
+            assert!(path.to_string_lossy().ends_with(".incomplete.mp4"));
+            let movie = std::fs::read(&path).unwrap();
+            assert!(movie.len() > 1000 && movie.windows(4).any(|w| w == b"moov"));
+            let Notice::Failed(reason) = next(&driver) else {
+                panic!("expected the stream failure");
+            };
+            assert_eq!(reason, "Screen capture stopped.");
+        }
+    }
+
     #[test]
     fn shortcut_cuts_inside_audio_packets() {
         let sound = Sound {

@@ -181,6 +181,33 @@ fn default_mic() -> Option<String> {
     }
 }
 
+/// Why nobody can be showing anything right now, if so. Capture rests then:
+/// it releases the microphone, which otherwise keeps the Mac from idle sleep.
+pub fn away() -> Option<&'static str> {
+    use objc2_core_foundation::{CFBoolean, CFString};
+    let flag = |info: &CFDictionary, key: &'static str| unsafe {
+        let key = CFString::from_static_str(key);
+        info.value(ptr::from_ref(&*key).cast())
+            .cast::<CFBoolean>()
+            .as_ref()
+            .map(CFBoolean::value)
+    };
+    if let Some(info) = CGSessionCopyCurrentDictionary() {
+        // Undocumented but long-stable keys. A missing key means "no".
+        if flag(&info, "CGSSessionScreenIsLocked") == Some(true) {
+            return Some("Screen locked");
+        }
+        if flag(&info, "kCGSSessionOnConsoleKey") == Some(false) {
+            return Some("Another user is active");
+        }
+    }
+    let displays = topology()?;
+    displays
+        .iter()
+        .all(|&(id, _, _)| CGDisplayIsAsleep(id))
+        .then_some("Display asleep")
+}
+
 /// Non-prompting permission checks for the welcome screen. Actual requests
 /// still go through the normal streaming worker, only after activation.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -350,9 +377,14 @@ pub fn open(
                     })
                 }
                 let mut ns = start;
+                let interrupt = crate::exercise::INTERRUPT_MS.load(Ordering::Relaxed) * 1_000_000;
                 while running.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(10));
                     let now = crate::engine::clock();
+                    if interrupt > 0 && now - start >= interrupt {
+                        send(Event::Error("Screen capture stopped.".into()));
+                        return;
+                    }
                     let count = ((now - ns) / 62500).min(16000);
                     let pcm = (0..count)
                         .map(|i| {
@@ -477,6 +509,26 @@ fn dimensions(w: isize, h: isize, scale: f32) -> Result<(usize, usize), String> 
     Ok((even(w), even(h)))
 }
 
+#[derive(Debug, PartialEq)]
+enum Picture {
+    New,
+    Unchanged,
+    Nothing,
+}
+
+/// Only a stopped stream ends capture. Display sleep, the lock screen, a mode
+/// change or a system screenshot can blank or suspend a stream for a moment.
+/// Those frames show nothing new. The stream resumes, or its delegate reports
+/// a real stop, which the recorder answers by preparing new streams.
+fn picture(status: SCFrameStatus) -> Result<Picture, &'static str> {
+    match status {
+        SCFrameStatus::Complete | SCFrameStatus::Started => Ok(Picture::New),
+        SCFrameStatus::Idle => Ok(Picture::Unchanged),
+        SCFrameStatus::Stopped => Err("Screen capture stopped."),
+        _ => Ok(Picture::Nothing),
+    }
+}
+
 struct Output {
     id: u32,
     send: Sender,
@@ -506,9 +558,10 @@ impl Output {
             SCStreamOutputType::Screen => {
                 let (status, time) = frame_info(sample).ok_or("Missing display frame metadata.")?;
                 let ns = time.or_else(|| presentation_ns(stream, sample));
-                match status {
-                    SCFrameStatus::Idle => Ok(ns.map(|ns| Event::Idle { display, ns })),
-                    SCFrameStatus::Started | SCFrameStatus::Complete => unsafe {
+                match picture(status)? {
+                    Picture::Unchanged => Ok(ns.map(|ns| Event::Idle { display, ns })),
+                    Picture::Nothing => Ok(None),
+                    Picture::New => unsafe {
                         if sample.image_buffer().is_none() {
                             return Ok(None);
                         }
@@ -522,7 +575,6 @@ impl Output {
                             sample,
                         }))
                     },
-                    _ => Err("Screen capture was interrupted."),
                 }
             }
             SCStreamOutputType::Microphone => {
@@ -1065,6 +1117,19 @@ mod tests {
         let reference = image(0, 42);
         assert!(same_pixels(&reference, &image(255, 42)));
         assert!(!same_pixels(&reference, &image(0, 43)));
+    }
+
+    #[test]
+    fn only_a_stopped_stream_ends_capture() {
+        use SCFrameStatus as S;
+        assert_eq!(picture(S::Complete), Ok(Picture::New));
+        assert_eq!(picture(S::Started), Ok(Picture::New));
+        assert_eq!(picture(S::Idle), Ok(Picture::Unchanged));
+        // Display sleep, locking and reconfiguration used to end capture.
+        assert_eq!(picture(S::Blank), Ok(Picture::Nothing));
+        assert_eq!(picture(S::Suspended), Ok(Picture::Nothing));
+        assert_eq!(picture(S(99)), Ok(Picture::Nothing));
+        assert!(picture(S::Stopped).is_err());
     }
 
     #[test]

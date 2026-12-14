@@ -182,11 +182,11 @@ impl Focus {
             let (x, y) = (i % cols * TILE, i / cols * TILE);
             let mut diff = 0;
             let mut edge = 0;
-            for k in 0..64 {
+            for (k, &last) in c.last.iter().enumerate() {
                 let sx = (x + k % 8 * 4).min(w - 2);
                 let j = (y + k / 8 * 4).min(h - 1) * stride + sx;
                 let v = luma(src[j]);
-                diff += u32::from(v.abs_diff(c.last[k]) > 10);
+                diff += u32::from(v.abs_diff(last) > 10);
                 edge += u32::from(v.abs_diff(luma(src[j + 1])) > 34);
             }
             c.change = diff as f32 / 64.;

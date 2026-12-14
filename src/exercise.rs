@@ -190,7 +190,7 @@ pub fn live(root: &Path, app: &objc2_app_kit::NSApplication) -> Result<()> {
                     ensure!(issue.is_none(), "Check incomplete");
                     return Ok(());
                 }
-                Notice::Failed(reason) => anyhow::bail!("{reason}"),
+                Notice::Failed(reason) | Notice::Declined(reason) => anyhow::bail!("{reason}"),
                 Notice::Changed => anyhow::bail!("Hardware changed"),
             }
         }
@@ -215,10 +215,17 @@ pub fn live(root: &Path, app: &objc2_app_kit::NSApplication) -> Result<()> {
     }
 }
 
+/// Synthetic streams instead of devices. Set by `--rehearse` and by tests.
+pub static SYNTHETIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tests only: end each synthetic stream after this many milliseconds, the way
+/// a display reconfiguration ends a real one. Zero never interrupts.
+pub static INTERRUPT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn rehearsal() -> bool {
-    std::env::args()
-        .nth(1)
-        .is_some_and(|arg| arg == "--rehearse")
+    SYNTHETIC.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::args()
+            .nth(1)
+            .is_some_and(|arg| arg == "--rehearse")
 }
 
 // A fixed generated surface lets us exercise shortcut timing, host-time audio,

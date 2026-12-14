@@ -47,6 +47,39 @@ fn status(root: &Path, label: &str) {
     }
 }
 
+/// Re-arms after an interruption. A display reconfiguration, screenshot or
+/// device swap often ends a stream. That is routine and never needs a person.
+/// Repeated failures back off, so a missing device is not hammered.
+#[derive(Default)]
+struct Recovery {
+    failures: u32,
+    after: Option<Instant>,
+    ready: Option<Instant>,
+}
+impl Recovery {
+    const BACKOFF: [u64; 5] = [1, 2, 5, 15, 60];
+    /// Capture that fails again soon after it was ready keeps backing off.
+    const STABLE: Duration = Duration::from_secs(60);
+    fn ready(&mut self, now: Instant) {
+        self.ready = Some(now);
+    }
+    fn failed(&mut self, now: Instant) {
+        if self.ready.take().is_some_and(|t| now - t >= Self::STABLE) {
+            self.failures = 0;
+        }
+        let delay = Self::BACKOFF[(self.failures as usize).min(Self::BACKOFF.len() - 1)];
+        self.failures += 1;
+        self.after = Some(now + Duration::from_secs(delay));
+    }
+    fn due(&self, now: Instant) -> bool {
+        self.after.is_none_or(|after| now >= after)
+    }
+    /// After a few misses, the reason is worth showing while retries continue.
+    fn persistent(&self) -> bool {
+        self.failures >= 3
+    }
+}
+
 fn service(
     base: PathBuf,
     show: impl Fn() + 'static,
@@ -55,9 +88,14 @@ fn service(
 ) -> Result<()> {
     let refresh = std::rc::Rc::new(refresh);
     let notify = refresh.clone();
+    // Write and repaint only on change. Some labels are asserted every poll.
+    let shown = RefCell::new(String::new());
     let status = move |root: &Path, label: &str| {
-        crate::status(root, label);
-        notify(true);
+        if *shown.borrow() != label {
+            label.clone_into(&mut shown.borrow_mut());
+            crate::status(root, label);
+            notify(true);
+        }
     };
     let key_check = matches!(
         std::env::args().nth(1).as_deref(),
@@ -88,6 +126,9 @@ fn service(
     let mut poll = Instant::now() - Duration::from_secs(1);
     let mut prune = Instant::now();
     // A damaged or unwritable counter must never disable capture or retention.
+    if let Err(e) = library::recover(root) {
+        eprintln!("Could not recover an interrupted recording: {e}");
+    }
     let mut recordings = library::Recordings::open(root)
         .inspect_err(|e| eprintln!("Recording count unavailable: {e}"))
         .ok();
@@ -101,7 +142,13 @@ fn service(
             "Capture off"
         },
     );
-    let mut failed = false;
+    let mut recovery = Recovery::default();
+    // Access problems need a person. Retry when access returns or on request.
+    let mut blocked = false;
+    let mut asked = Instant::now();
+    let mut away = None;
+    // The monotonic clock stops during system sleep. Wall time does not.
+    let mut awake = (Instant::now(), std::time::SystemTime::now());
     let mut quitting = false;
     let tick = RefCell::new(move |timer: &NSTimer| -> Result<()> {
         let root = &base;
@@ -115,10 +162,41 @@ fn service(
                     next.transcribe = false;
                     quitting |= Instant::now() >= expires;
                 }
+                // A permission check costs milliseconds. Ask only while blocked,
+                // every few seconds.
+                let granted = || {
+                    let access = streams::access();
+                    access.microphone && access.screen
+                };
+                let recheck = blocked && asked.elapsed() >= Duration::from_secs(3);
+                if recheck {
+                    asked = Instant::now();
+                }
                 if RETRY.swap(false, std::sync::atomic::Ordering::AcqRel)
                     || next.armed != settings.armed
+                    || (recheck && granted())
                 {
-                    failed = false
+                    blocked = false;
+                    recovery = Recovery::default();
+                }
+                let slept = awake.1.elapsed().unwrap_or_default()
+                    > awake.0.elapsed() + Duration::from_secs(5);
+                awake = (Instant::now(), std::time::SystemTime::now());
+                // Streams prepared before system sleep are stale. Prepare new
+                // ones now instead of waiting for them to time out.
+                if slept
+                    && !matches!(phase, Phase::Recording | Phase::Saving)
+                    && let Some(driver) = active.take()
+                {
+                    driver.stop();
+                    retiring = Some(driver);
+                    keys.enable(false)?;
+                    ready = false;
+                }
+                let resting = streams::away();
+                if resting != away {
+                    away = resting;
+                    recovery = Recovery::default();
                 }
                 if next.video_days != settings.video_days
                     || next.text_days != settings.text_days
@@ -143,16 +221,26 @@ fn service(
                     show()
                 }
                 quitting |= root.join("quit").exists();
+                let rest = if !settings.armed || quitting {
+                    Some("Capture off".to_owned())
+                } else {
+                    away.map(|why| format!("Paused · {why}"))
+                };
                 if retiring.as_ref().is_some_and(engine::Driver::stopped) {
                     retiring = None;
-                    status(root, "Capture off");
+                    if let Some(label) = &rest {
+                        status(root, label);
+                    }
                 }
-                if quitting || !settings.armed {
+                if let Some(label) = rest {
+                    // Locking the screen or turning capture off ends a clip
+                    // normally. Its file is finished before streams close.
                     if phase == Phase::Recording
                         && let Some(d) = &active
                     {
                         let _ = d.tx.send(Command::End(engine::clock()));
                         phase = Phase::Saving;
+                        status(root, "Saving recording…");
                     }
                     if phase != Phase::Saving {
                         if let Some(driver) = active.take() {
@@ -161,17 +249,21 @@ fn service(
                             keys.enable(false)?;
                             ready = false;
                             status(root, "Turning capture off…");
-                        }
-                        if failed {
-                            failed = false;
-                            status(root, "Capture off");
+                        } else if retiring.is_none() && !blocked {
+                            status(root, &label);
                         }
                         if quitting && retiring.is_none() {
                             return Ok(true);
                         }
                     }
-                } else if active.is_none() && retiring.is_none() && !failed {
-                    status(root, "Arming…");
+                } else if active.is_none()
+                    && retiring.is_none()
+                    && !blocked
+                    && recovery.due(Instant::now())
+                {
+                    if recovery.failures == 0 {
+                        status(root, "Arming…");
+                    }
                     active = Some(engine::arm(root.to_owned()));
                 }
             }
@@ -180,10 +272,11 @@ fn service(
                     Notice::Ready => {
                         if let Err(e) = keys.enable(true) {
                             active = None;
-                            failed = true;
+                            blocked = true;
                             status(root, &format!("Error · {e}"));
                         } else {
                             ready = true;
+                            recovery.ready(Instant::now());
                             status(
                                 root,
                                 if exercise::rehearsal() {
@@ -196,19 +289,39 @@ fn service(
                     }
                     Notice::Failed(error) => {
                         active = None;
-                        failed = true;
                         ready = false;
                         keys.enable(false)?;
-                        status(root, &format!("Error · {error}"));
+                        let access = streams::access();
+                        recovery.failed(Instant::now());
+                        blocked = !(access.microphone && access.screen);
+                        // An interrupted clip reports itself just before this,
+                        // when its partial file is saved. Keep that message.
+                        let reported = phase == Phase::Error && animate.elapsed().as_secs() < 2;
+                        if !reported {
+                            if blocked || recovery.persistent() {
+                                status(root, &format!("Error · {error}"));
+                            } else {
+                                status(root, &format!("Reconnecting · {error}"));
+                            }
+                        }
+                        if blocked {
+                            phase = Phase::Error;
+                            animate = Instant::now();
+                            show();
+                        } else if !reported {
+                            phase = Phase::Hidden;
+                        }
+                    }
+                    Notice::Declined(error) => {
                         phase = Phase::Error;
                         animate = Instant::now();
-                        show();
+                        status(root, &format!("Error · {error}"));
                     }
                     Notice::Changed => {
                         active = None;
                         ready = false;
                         keys.enable(false)?;
-                        status(root, "Arming after display or microphone change…");
+                        status(root, "Reconnecting · Display or microphone changed");
                     }
                     Notice::Published(path, warning) => {
                         if key_check && let (Some(start), Some(end)) = (began, stopped) {
@@ -344,19 +457,6 @@ fn main() -> Result<()> {
             exercise::run(&std::path::absolute(&args[2])?, args[3].parse()?, &args[4])
         });
     }
-    if args.get(1).is_some_and(|v| v == "--permissions") {
-        let mtm = MainThreadMarker::new().unwrap();
-        let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-        app.finishLaunching();
-        let worker = std::thread::spawn(|| autoreleasepool(|_| streams::permissions()));
-        while !worker.is_finished() {
-            autoreleasepool(|_| pump(&app, 0.05));
-        }
-        worker.join().unwrap().map_err(anyhow::Error::msg)?;
-        println!("Permissions granted");
-        return Ok(());
-    }
     let first_run = args.get(1).is_some_and(|v| v == "--live-setup");
     let root =
         if first_run || exercise::rehearsal() || args.get(1).is_some_and(|v| v == "--live-keys") {
@@ -419,5 +519,45 @@ fn pump(app: &NSApplication, wait: f64) {
         true,
     ) {
         app.sendEvent(&event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_backs_off_and_shows_only_persistent_failures() {
+        let start = Instant::now();
+        let mut r = Recovery::default();
+        assert!(r.due(start));
+        let mut waits = vec![];
+        for _ in 0..7 {
+            r.failed(start);
+            waits.push(r.after.unwrap() - start);
+            assert!(!r.due(start));
+        }
+        let seconds: Vec<_> = waits.iter().map(Duration::as_secs).collect();
+        assert_eq!(seconds, [1, 2, 5, 15, 60, 60, 60]);
+        assert!(r.due(start + Duration::from_secs(60)));
+        assert!(r.persistent());
+        let mut once = Recovery::default();
+        once.failed(start);
+        once.failed(start);
+        assert!(!once.persistent());
+
+        // Flapping: ready, then failing again within seconds, keeps backing off.
+        let mut flap = Recovery::default();
+        for i in 0..4 {
+            flap.failed(start);
+            flap.ready(start + Duration::from_secs(i));
+        }
+        flap.failed(start + Duration::from_secs(10));
+        assert_eq!(flap.after.unwrap() - start, Duration::from_secs(70));
+        // Capture that stayed up starts over at the shortest delay.
+        flap.ready(start);
+        flap.failed(start + Duration::from_secs(61));
+        assert_eq!(flap.after.unwrap() - start, Duration::from_secs(62));
+        assert!(!flap.persistent());
     }
 }
