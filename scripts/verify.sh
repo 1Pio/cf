@@ -30,7 +30,7 @@ case ${1:-short} in
 esac
 cargo test --locked --release
 # Synthetic streams with the hardware encoder: an interruption mid-clip.
-cargo test --locked --release an_interrupted_stream -- --ignored
+cargo test --locked --release interrupted_streams -- --ignored
 scripts/build-app.sh
 mkdir -p artifacts
 out=$(mktemp -d "$PWD/artifacts/verify.XXXXXX")

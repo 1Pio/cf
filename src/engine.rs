@@ -44,6 +44,8 @@ pub enum Command {
 pub enum Notice {
     Ready,
     Changed,
+    /// The person stopped capture from the system. Any clip is saved first.
+    Off,
     Failed(String),
     /// The shortcut could not start a clip. Capture stays armed.
     Declined(String),
@@ -315,6 +317,8 @@ fn run(
     let mut ready = false;
     let mut poll = Instant::now();
     let began = Instant::now();
+    let mut lost = None;
+    let mut off = false;
     loop {
         let msg = match events.recv_timeout(Duration::from_millis(25)) {
             Ok(event) => Some(event),
@@ -349,6 +353,17 @@ fn run(
                     }
                 }
                 Some(Command::Media(Event::Error(reason))) => return Err(anyhow!("{reason}")),
+                Some(Command::Media(Event::Lost { display, reason })) => {
+                    screens.remove(&display);
+                    if session.as_ref().is_some_and(|s| s.display == display) {
+                        return Err(anyhow!("{reason}"));
+                    }
+                    lost = Some(reason);
+                }
+                Some(Command::Media(Event::Off)) => {
+                    off = true;
+                    quit = true;
+                }
                 Some(Command::Begin {
                     display,
                     ns,
@@ -473,6 +488,12 @@ fn run(
                     }
                 }
             }
+            // Another display's stream stopped during a clip. Rebuild after it.
+            if session.is_none()
+                && let Some(reason) = lost.take()
+            {
+                return Err(anyhow!("{reason}"));
+            }
             if poll.elapsed() >= Duration::from_millis(750) {
                 poll = Instant::now();
                 ensure!(!ready || fresh, "Microphone stopped delivering audio");
@@ -493,6 +514,9 @@ fn run(
                 if let Ok(saved) = autoreleasepool(|_| clip.publish(end)) {
                     let _ = report.send(saved);
                 }
+            }
+            if off {
+                let _ = report.send(Notice::Off);
             }
             return result;
         }
@@ -522,10 +546,9 @@ mod tests {
     /// Synthetic streams and the hardware encoder. No device or screen access.
     #[test]
     #[ignore = "needs a hardware HEVC encoder; run by scripts/verify.sh"]
-    fn an_interrupted_stream_saves_the_clip_and_rearming_recovers() {
+    fn interrupted_streams_save_what_was_recorded() {
         use crate::exercise::{INTERRUPT_MS, SYNTHETIC};
         SYNTHETIC.store(true, Ordering::Relaxed);
-        INTERRUPT_MS.store(2_500, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("cf-recover-{}", library::now_ms()));
         std::fs::create_dir(&root).unwrap();
         let settings = Settings {
@@ -535,24 +558,70 @@ mod tests {
         };
         let next = |d: &Driver| d.rx.recv_timeout(Duration::from_secs(8)).unwrap();
         let display = objc2_core_graphics::CGMainDisplayID();
-        for attempt in 0..2 {
+        let record = || {
             let driver = arm(root.clone());
-            assert!(matches!(next(&driver), Notice::Ready), "attempt {attempt}");
+            assert!(matches!(next(&driver), Notice::Ready));
+            let begin = Command::Begin {
+                display,
+                ns: clock(),
+                settings: settings.clone(),
+            };
+            driver.tx.send(begin).unwrap();
+            std::thread::sleep(Duration::from_millis(600));
             driver
-                .tx
-                .send(Command::Begin {
-                    display,
-                    ns: clock(),
-                    settings: settings.clone(),
-                })
-                .unwrap();
-            let Notice::Published(path, Some(warning)) = next(&driver) else {
+        };
+        let media = |d: &Driver, event| d.tx.send(Command::Media(event)).unwrap();
+        let partial = |d: &Driver| {
+            let Notice::Published(path, Some(warning)) = next(d) else {
                 panic!("expected the partial clip first");
             };
             assert!(warning.contains("interrupted"), "{warning}");
             assert!(path.to_string_lossy().ends_with(".incomplete.mp4"));
             let movie = std::fs::read(&path).unwrap();
             assert!(movie.len() > 1000 && movie.windows(4).any(|w| w == b"moov"));
+        };
+
+        // Another display's stream stops. The clip finishes normally first.
+        let driver = record();
+        let reason = || "Display removed".to_owned();
+        media(
+            &driver,
+            Event::Lost {
+                display: !display,
+                reason: reason(),
+            },
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        driver.tx.send(Command::End(clock())).unwrap();
+        let Notice::Published(path, None) = next(&driver) else {
+            panic!("expected a complete clip");
+        };
+        assert!(!path.to_string_lossy().contains("incomplete"));
+        assert!(matches!(next(&driver), Notice::Failed(r) if r == reason()));
+
+        // The clip's own display stops.
+        let driver = record();
+        media(
+            &driver,
+            Event::Lost {
+                display,
+                reason: reason(),
+            },
+        );
+        partial(&driver);
+        assert!(matches!(next(&driver), Notice::Failed(r) if r == reason()));
+
+        // The person stops capture from the system menu.
+        let driver = record();
+        media(&driver, Event::Off);
+        partial(&driver);
+        assert!(matches!(next(&driver), Notice::Off));
+
+        // A stream stops on its own, again and again.
+        INTERRUPT_MS.store(2_500, Ordering::Relaxed);
+        for _ in 0..2 {
+            let driver = record();
+            partial(&driver);
             let Notice::Failed(reason) = next(&driver) else {
                 panic!("expected the stream failure");
             };

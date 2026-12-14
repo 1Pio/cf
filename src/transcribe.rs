@@ -351,12 +351,17 @@ mod tests {
     use super::*;
 
     fn fixture() -> PathBuf {
+        // Tests run in parallel and the clock ticks in microseconds.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("context-frame-asr-{}-{nonce}", std::process::id()));
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "context-frame-asr-{}-{nonce}-{n}",
+            std::process::id()
+        ));
         DirBuilder::new().mode(0o700).create(&path).unwrap();
         path
     }

@@ -42,7 +42,16 @@ pub enum Event {
         display: u32,
         ns: u64,
     },
+    /// Fatal for the prepared streams. A clip in progress is saved.
     Error(String),
+    /// A stream without the microphone stopped. A clip on another display
+    /// continues, and capture is prepared again after it.
+    Lost {
+        display: u32,
+        reason: String,
+    },
+    /// The person stopped capture in the system's screen sharing menu.
+    Off,
 }
 
 type Sender = Arc<dyn Fn(Event) + Send + Sync>;
@@ -201,10 +210,11 @@ pub fn away() -> Option<&'static str> {
             return Some("Another user is active");
         }
     }
-    let displays = topology()?;
-    displays
-        .iter()
-        .all(|&(id, _, _)| CGDisplayIsAsleep(id))
+    // Sleeping displays are online but not active.
+    let mut ids = [0; 32];
+    let mut n = 0;
+    let code = unsafe { CGGetOnlineDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut n) };
+    (code == CGError::Success && n > 0 && ids[..n as usize].iter().all(|&id| CGDisplayIsAsleep(id)))
         .then_some("Display asleep")
 }
 
@@ -436,7 +446,8 @@ pub fn open(
                 // Unspecified microphoneCaptureDeviceID means system default. SCK
                 // delivers native microphone PCM regardless of config.sampleRate.
                 config.setCaptureMicrophone(with_mic);
-                let output = ContextFrameOutput::new(id, send.clone(), streams.live.clone());
+                let output =
+                    ContextFrameOutput::new(id, with_mic, send.clone(), streams.live.clone());
                 let stream = SCStream::initWithFilter_configuration_delegate(
                     SCStream::alloc(),
                     &filter,
@@ -531,6 +542,10 @@ fn picture(status: SCFrameStatus) -> Result<Picture, &'static str> {
 
 struct Output {
     id: u32,
+    /// The stream that also carries the microphone. Every clip needs it.
+    mic: bool,
+    /// This stream alone has stopped.
+    stopped: AtomicBool,
     send: Sender,
     live: Arc<AtomicBool>,
     last: Arc<Mutex<Option<Frame>>>,
@@ -539,7 +554,14 @@ struct Output {
 
 impl Output {
     fn fail(&self, message: String) {
-        if self.live.swap(false, Ordering::AcqRel) {
+        if !self.mic {
+            if !self.stopped.swap(true, Ordering::AcqRel) && self.live.load(Ordering::Acquire) {
+                (self.send)(Event::Lost {
+                    display: self.id,
+                    reason: message,
+                });
+            }
+        } else if self.live.swap(false, Ordering::AcqRel) {
             (self.send)(Event::Error(message));
         }
     }
@@ -605,14 +627,21 @@ define_class!(
     unsafe impl SCStreamDelegate for ContextFrameOutput {
         #[unsafe(method(stream:didStopWithError:))]
         fn stopped(&self, _stream: &SCStream, error: &NSError) {
-            self.ivars().fail(error.localizedDescription().to_string());
+            let output = self.ivars();
+            if error.code() == SCStreamErrorCode::UserStopped.0 {
+                if output.live.swap(false, Ordering::AcqRel) {
+                    (output.send)(Event::Off);
+                }
+            } else {
+                output.fail(error.localizedDescription().to_string());
+            }
         }
     }
     unsafe impl SCStreamOutput for ContextFrameOutput {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn sample(&self, stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
             let output = self.ivars();
-            if !output.live.load(Ordering::Acquire) {
+            if !output.live.load(Ordering::Acquire) || output.stopped.load(Ordering::Acquire) {
                 return;
             }
             match output.event(stream, sample, kind) {
@@ -625,9 +654,11 @@ define_class!(
 );
 
 impl ContextFrameOutput {
-    fn new(id: u32, send: Sender, live: Arc<AtomicBool>) -> Retained<Self> {
+    fn new(id: u32, mic: bool, send: Sender, live: Arc<AtomicBool>) -> Retained<Self> {
         let output = Self::alloc().set_ivars(Output {
             id,
+            mic,
+            stopped: AtomicBool::new(false),
             send,
             live,
             last: Arc::default(),
@@ -956,16 +987,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_selectors_and_single_failure_across_displays() {
+    fn a_stopped_display_stream_spares_the_others() {
         let (tx, rx) = mpsc::channel();
         let send: Sender = Arc::new(move |e| tx.send(e).unwrap());
         let live = Arc::new(AtomicBool::new(true));
-        let a = ContextFrameOutput::new(1, send.clone(), live.clone());
-        let b = ContextFrameOutput::new(2, send, live);
+        let a = ContextFrameOutput::new(1, true, send.clone(), live.clone());
+        let b = ContextFrameOutput::new(2, false, send.clone(), live.clone());
+        let c = ContextFrameOutput::new(3, false, send, live.clone());
         assert!(a.respondsToSelector(objc2::sel!(stream:didOutputSampleBuffer:ofType:)));
         assert!(a.respondsToSelector(objc2::sel!(stream:didStopWithError:)));
+        b.ivars().fail("unplugged".into());
+        b.ivars().fail("again".into());
+        assert!(live.load(Ordering::Acquire));
+        assert!(
+            matches!(rx.try_recv(), Ok(Event::Lost { display: 2, reason }) if reason == "unplugged")
+        );
+        assert!(rx.try_recv().is_err());
         a.ivars().fail("first".into());
-        b.ivars().fail("second".into());
+        c.ivars().fail("second".into());
+        a.ivars().fail("third".into());
         assert!(matches!(rx.try_recv(), Ok(Event::Error(s)) if s == "first"));
         assert!(rx.try_recv().is_err());
     }

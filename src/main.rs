@@ -80,6 +80,15 @@ impl Recovery {
     }
 }
 
+/// Why capture waits for a person instead of retrying on its own.
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    /// Microphone or screen access is missing. Rechecked every few seconds.
+    Access,
+    /// Another app owns the shortcut. Retried from the library.
+    Shortcut,
+}
+
 fn service(
     base: PathBuf,
     show: impl Fn() + 'static,
@@ -143,12 +152,12 @@ fn service(
         },
     );
     let mut recovery = Recovery::default();
-    // Access problems need a person. Retry when access returns or on request.
-    let mut blocked = false;
+    let mut held: Option<Hold> = None;
     let mut asked = Instant::now();
     let mut away = None;
     // The monotonic clock stops during system sleep. Wall time does not.
     let mut awake = (Instant::now(), std::time::SystemTime::now());
+    let mut stale = false;
     let mut quitting = false;
     let tick = RefCell::new(move |timer: &NSTimer| -> Result<()> {
         let root = &base;
@@ -168,7 +177,8 @@ fn service(
                     let access = streams::access();
                     access.microphone && access.screen
                 };
-                let recheck = blocked && asked.elapsed() >= Duration::from_secs(3);
+                let recheck =
+                    held == Some(Hold::Access) && asked.elapsed() >= Duration::from_secs(3);
                 if recheck {
                     asked = Instant::now();
                 }
@@ -176,22 +186,23 @@ fn service(
                     || next.armed != settings.armed
                     || (recheck && granted())
                 {
-                    blocked = false;
+                    held = None;
                     recovery = Recovery::default();
                 }
-                let slept = awake.1.elapsed().unwrap_or_default()
+                stale |= awake.1.elapsed().unwrap_or_default()
                     > awake.0.elapsed() + Duration::from_secs(5);
                 awake = (Instant::now(), std::time::SystemTime::now());
                 // Streams prepared before system sleep are stale. Prepare new
-                // ones now instead of waiting for them to time out.
-                if slept
-                    && !matches!(phase, Phase::Recording | Phase::Saving)
-                    && let Some(driver) = active.take()
-                {
-                    driver.stop();
-                    retiring = Some(driver);
-                    keys.enable(false)?;
-                    ready = false;
+                // ones now, or after the clip in progress, instead of waiting
+                // for them to time out.
+                if stale && !matches!(phase, Phase::Recording | Phase::Saving) {
+                    stale = false;
+                    if let Some(driver) = active.take() {
+                        driver.stop();
+                        retiring = Some(driver);
+                        keys.enable(false)?;
+                        ready = false;
+                    }
                 }
                 let resting = streams::away();
                 if resting != away {
@@ -249,7 +260,7 @@ fn service(
                             keys.enable(false)?;
                             ready = false;
                             status(root, "Turning capture off…");
-                        } else if retiring.is_none() && !blocked {
+                        } else if retiring.is_none() && held.is_none() {
                             status(root, &label);
                         }
                         if quitting && retiring.is_none() {
@@ -258,7 +269,7 @@ fn service(
                     }
                 } else if active.is_none()
                     && retiring.is_none()
-                    && !blocked
+                    && held.is_none()
                     && recovery.due(Instant::now())
                 {
                     if recovery.failures == 0 {
@@ -271,8 +282,11 @@ fn service(
                 match notice {
                     Notice::Ready => {
                         if let Err(e) = keys.enable(true) {
-                            active = None;
-                            blocked = true;
+                            if let Some(driver) = active.take() {
+                                driver.stop();
+                                retiring = Some(driver);
+                            }
+                            held = Some(Hold::Shortcut);
                             status(root, &format!("Error · {e}"));
                         } else {
                             ready = true;
@@ -293,7 +307,8 @@ fn service(
                         keys.enable(false)?;
                         let access = streams::access();
                         recovery.failed(Instant::now());
-                        blocked = !(access.microphone && access.screen);
+                        let blocked = !(access.microphone && access.screen);
+                        held = blocked.then_some(Hold::Access);
                         // An interrupted clip reports itself just before this,
                         // when its partial file is saved. Keep that message.
                         let reported = phase == Phase::Error && animate.elapsed().as_secs() < 2;
@@ -317,11 +332,24 @@ fn service(
                         animate = Instant::now();
                         status(root, &format!("Error · {error}"));
                     }
-                    Notice::Changed => {
-                        active = None;
+                    // Both end the worker before a clip can start. A shortcut
+                    // pressed meanwhile started nothing.
+                    Notice::Changed | Notice::Off => {
+                        retiring = active.take();
                         ready = false;
                         keys.enable(false)?;
-                        status(root, "Reconnecting · Display or microphone changed");
+                        if matches!(phase, Phase::Recording | Phase::Saving) {
+                            phase = Phase::Hidden;
+                        }
+                        if matches!(notice, Notice::Off) {
+                            settings.armed = false;
+                            if let Err(e) = settings.save(root) {
+                                eprintln!("Could not turn capture off: {e}");
+                            }
+                            status(root, "Capture off");
+                        } else {
+                            status(root, "Reconnecting · Display or microphone changed");
+                        }
                     }
                     Notice::Published(path, warning) => {
                         if key_check && let (Some(start), Some(end)) = (began, stopped) {
