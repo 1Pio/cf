@@ -8,4 +8,4 @@ Examples worth reporting:
 - Its own windows (library, preview, eyes, pen) appear in a recording.
 - Anything that sends data off the Mac. cƒ itself makes no network requests. Only `scripts/setup-speech.sh` downloads the optional speech model and runtime, each checked against a pinned SHA-256 digest.
 
-Please include your macOS version, how to reproduce it and what you expected. You'll get a reply within a week.
+Please include your macOS version, how to reproduce it and what you expected.
