@@ -301,13 +301,11 @@ impl Session {
 /// Finishes a clip. If the writer cannot, its fragments still play.
 fn save(clip: Session, end: u64) -> Notice {
     let partial = clip.path.clone();
-    let warned = clip.warned.clone();
     autoreleasepool(|_| clip.publish(end))
         .or_else(|e| match library::promote(&partial) {
             Ok(Some(path)) => Ok(Notice::Published(
                 path,
-                warned
-                    .or_else(|| Some("Could not finish the recording. Partial video saved".into())),
+                Some("Could not finish the recording. Partial video saved".into()),
             )),
             Ok(None) => Err(e),
             Err(io) => Err(e.context(io)),
