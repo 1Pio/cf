@@ -2,11 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Show it, say it, paste it</title>
-  <style>body {margin:0; background:#0b0d12} iframe {border:0; display:block}</style>
+  <meta name="viewport" content="width=1920,height=1080">
+  <title>cƒ · Circle the button</title>
+  <link rel="stylesheet" href="assets/film.css">
+  <script src="assets/vendor/gsap.min.js"></script>
 </head>
 <body>
-  <!-- Reuse the actual film scene, with the annotation and paste beats together. -->
-  <iframe width="1920" height="1080" src="index.html?poster"></iframe>
+  <div id="root">
+    <canvas id="stage" data-poster data-layout-allow-overflow width="1920" height="1080"></canvas>
+  </div>
+  <script src="assets/hardware.js"></script>
+  <script src="assets/film.js"></script>
 </body>
 </html>

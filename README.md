@@ -9,7 +9,8 @@
 A one-shortcut screen and voice recorder for macOS.</p>
 
 <p align="center">
-  <a href="docs/media/demo.mp4"><img src="docs/media/demo.webp" alt="A developer deletes a long prompt, circles a misplaced Start trial button in red and draws an arrow under the price. They paste the 502 KB clip into Astra on a remote dev box. The button moves into place." width="880"></a>
+  <a href="docs/media/demo.mp4"><img src="docs/media/demo.webp" alt="A developer circles a button in Safari and a red swatch in a code editor. The pasted clip flies to a Linux home server. Astra watches it and posts the fixed page in the same chat." width="880"></a><br>
+  <a href="docs/media/demo.mp4">Watch the 28-second demo with sound</a>
 </p>
 
 - Press `Control` + `F` to record your screen and voice.
@@ -46,9 +47,9 @@ Move the pointer to the display you want to record and press **Control+F**. Two 
 
 ## Why Astra
 
-> "See this button? Move it up, right under the price, and match the padding of the other cards."
+> "Can you move this up under the price? And use this red?"
 
-cƒ is built for **GPT-6.3-Astra**, which watches the whole clip with its sound. Your words, your pointer and your ink arrive together, so "this button" comes with the button circled and "match the padding" with the example underlined.
+cƒ is built for **GPT-6.3-Astra**, which watches the whole clip with its sound. Your words, your pointer and your ink arrive together, so "this" comes with the button circled in Safari and "this red" with the swatch circled in a code editor.
 
 Gemini 4 Neon can watch the clips too, though it takes longer to respond. If you're sending one to a person, any Mac or iPhone can play it. Other players need HEVC support.
 

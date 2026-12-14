@@ -3,13 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npx --yes hyperframes@0.10.43 preview",
-    "check": "npx --yes hyperframes@0.10.43 check",
-    "render": "npx --yes hyperframes@0.10.43 render",
+    "predev": "zsh mix.sh --restore",
+    "precheck": "zsh mix.sh --restore",
+    "prerender": "zsh mix.sh --restore",
+    "dev": "npx --yes hyperframes@0.10.44 preview",
+    "check": "npx --yes hyperframes@0.10.44 check",
+    "render": "npx --yes hyperframes@0.10.44 render",
     "export": "./export.sh"
   },
   "devDependencies": {
     "gsap": "3.15.0",
-    "hyperframes": "0.10.43"
+    "hyperframes": "0.10.44"
   }
 }

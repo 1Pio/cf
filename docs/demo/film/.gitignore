@@ -7,3 +7,6 @@ out/
 *.mov
 *.gif
 .DS_Store
+
+# Restore from the finished video with mix.sh --restore.
+assets/mix.m4a
