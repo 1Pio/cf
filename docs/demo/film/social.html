@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1280, height=640" />
+    <title>cf social preview</title>
+    <style>
+      @font-face {
+        font-family: "InterV";
+        src: url("assets/fonts/InterVariable.woff2") format("woff2");
+        font-weight: 100 900;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1280px;
+        height: 640px;
+        overflow: hidden;
+        background: #0b0d12;
+      }
+      #root {
+        position: relative;
+        width: 1280px;
+        height: 640px;
+        overflow: hidden;
+        font-family: "InterV", sans-serif;
+        font-feature-settings: "cv11", "ss03";
+        color: #f4f5f7;
+        background: radial-gradient(ellipse 70% 80% at 50% 58%, #121520 0%, #0b0d12 70%);
+      }
+      /* The top of a Mac screen: menu bar, notch, and the eyes beside it. */
+      #menubar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        height: 64px;
+        background: linear-gradient(90deg, rgba(42, 45, 55, 0) 0%, #2a2d37 22%, #2a2d37 78%, rgba(42, 45, 55, 0) 100%);
+      }
+      #face {
+        position: absolute;
+        left: 0;
+        top: 0;
+      }
+      #mark {
+        position: absolute;
+        left: 50%;
+        top: 172px;
+        width: 132px;
+        height: 132px;
+        margin-left: -66px;
+        color: #f4f5f7;
+      }
+      #claim {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 330px;
+        text-align: center;
+        font-size: 68px;
+        line-height: 84px;
+        font-weight: 520;
+        letter-spacing: -0.01em;
+      }
+      #ink {
+        position: absolute;
+        left: 0;
+        top: 0;
+        overflow: visible;
+      }
+      #keys {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 462px;
+        display: flex;
+        justify-content: center;
+        gap: 14px;
+      }
+      .key {
+        position: relative;
+        width: 92px;
+        height: 92px;
+        border-radius: 18px;
+        background: linear-gradient(180deg, #2b2d34 0%, #202228 100%);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+          0 6px 0 #07080b,
+          0 18px 28px rgba(0, 0, 0, 0.55);
+        color: #eceef2;
+      }
+      .key.wide {
+        width: 148px;
+      }
+      .key .letter {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 22px;
+        text-align: center;
+        font-size: 40px;
+        line-height: 48px;
+        font-weight: 480;
+      }
+      .key .sym {
+        position: absolute;
+        right: 14px;
+        top: 9px;
+        font-size: 24px;
+        line-height: 28px;
+        font-weight: 450;
+      }
+      .key .word {
+        position: absolute;
+        left: 14px;
+        bottom: 11px;
+        font-size: 22px;
+        line-height: 26px;
+        font-weight: 460;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="menubar"></div>
+      <canvas id="face" width="1280" height="160"></canvas>
+      <svg id="mark" viewBox="0 0 40 40" aria-label="cf">
+        <path fill="currentColor" d="M18 26c-1.5 2.9-4.2 4.6-7.7 4.6C5.1 30.6 2 26.9 2 21.9c0-5.6 3.6-9.6 9.1-9.6 3.8 0 6.5 2.1 6.5 4.3 0 1-.7 1.8-1.8 1.8-1.3 0-1.9-.9-2-2.1-.2-1.7-1.3-2.6-3-2.6-3.3 0-5.6 3.2-5.6 7.6 0 4.8 2.6 7.6 6.2 7.6 2.3 0 4.1-1.4 5.4-3.5zM20.7 14.9l.3-1.6 4.3-.4.4-2.1C26.6 5.4 29.6 2 34 2c2.6 0 4.2 1.3 4.2 2.8 0 1.1-.7 1.8-1.8 1.8-2.2 0-1.6-3.2-3.5-3.2-2.2 0-3.4 2.1-4.2 7.3l-.3 2.2h5.4l-.3 2h-5.4l-2.2 14.2c-.9 5.5-3.6 8.8-7.8 8.8-2.4 0-4.2-1.3-4.2-2.8 0-1 .7-1.8 1.7-1.8 2.1 0 1.6 3.1 3.5 3.1 2.2 0 3-2.4 3.8-7.8l2.1-13.7z" />
+      </svg>
+      <div id="claim">Show it, say it, <span id="payoff">paste it</span></div>
+      <svg id="ink" width="1280" height="640">
+        <path id="ink-under" fill="none" stroke="rgb(255,33,41)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <div id="keys">
+        <div class="key wide"><span class="sym">⌃</span><span class="word">control</span></div>
+        <div class="key"><span class="letter">F</span></div>
+      </div>
+    </div>
+    <script>
+      (() => {
+        const PI = Math.PI;
+        const TAU = 2 * PI;
+        const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+        // Geometry follows src/eyes.rs: the black shape grows out of the notch's left edge.
+        const H = 64; // notch height in px
+        const UNIT = H / 32; // px per point
+        const NOTCH_W = 346;
+        const NOTCH_LEFT = 640 - NOTCH_W / 2;
+        const TILE = { x0: NOTCH_LEFT - 1.7 * H, x1: NOTCH_LEFT + 0.53 * H };
+        const EYE = { x: TILE.x0 + 1.04 * H, y: H - 0.57 * H };
+
+        function drawNotch(ctx) {
+          ctx.fillStyle = "#000";
+          const r = 0.355 * H;
+          // notch with rounded bottom corners and concave flares at the top
+          ctx.beginPath();
+          ctx.moveTo(NOTCH_LEFT - 12, 0);
+          ctx.arc(NOTCH_LEFT - 12, 12, 12, -PI / 2, 0);
+          ctx.lineTo(NOTCH_LEFT, H - r);
+          ctx.arcTo(NOTCH_LEFT, H, NOTCH_LEFT + r, H, r);
+          ctx.lineTo(NOTCH_LEFT + NOTCH_W - r, H);
+          ctx.arcTo(NOTCH_LEFT + NOTCH_W, H, NOTCH_LEFT + NOTCH_W, H - r, r);
+          ctx.lineTo(NOTCH_LEFT + NOTCH_W, 12);
+          ctx.arc(NOTCH_LEFT + NOTCH_W + 12, 12, 12, PI, -PI / 2);
+          ctx.closePath();
+          ctx.fill();
+          // the eyes' tile, bottom-left radius 0.39 h
+          const br = 0.39 * H;
+          ctx.beginPath();
+          ctx.moveTo(TILE.x0, 0);
+          ctx.lineTo(TILE.x1, 0);
+          ctx.lineTo(TILE.x1, H);
+          ctx.lineTo(TILE.x0 + br, H);
+          ctx.arcTo(TILE.x0, H, TILE.x0, H - br, br);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Open eyes looking at a point, as Face::paint draws them.
+        function drawEyes(ctx, look) {
+          const dx = (look.x - EYE.x) / UNIT;
+          const dy = -(look.y - EYE.y) / UNIT;
+          const gain = 7.25 / Math.sqrt(dx * dx + dy * dy + 85 * 85);
+          const gaze = { x: dx * gain, y: dy * gain };
+          const k = UNIT;
+          const point = (x, y) => [EYE.x + x * k, EYE.y - y * k];
+          const a = Math.atan2(gaze.y, gaze.x);
+          const d = Math.max(Math.hypot(gaze.x, gaze.y), 0.001);
+          const r = 8.3;
+          const p = 5.55;
+          const outer = Math.acos(clamp((r * r + d * d - p * p) / (2 * r * d), -1, 1));
+          const inner = Math.acos(clamp((r * r - d * d - p * p) / (2 * p * d), -1, 1));
+          ctx.fillStyle = "#fff";
+          for (const side of [-1, 1]) {
+            const angle = a + PI;
+            ctx.beginPath();
+            for (const [rad, cut, offset, winding] of [
+              [r, outer, 0, 1],
+              [p, inner, d, -1],
+            ]) {
+              const span = PI - cut;
+              for (let i = 0; i <= 48; i++) {
+                const theta = angle + (i / 24 - 1) * span * winding;
+                const x = Math.cos(theta) * rad + Math.cos(angle - PI) * offset;
+                const y = Math.sin(theta) * rad + Math.sin(angle - PI) * offset;
+                const [px, py] = point(x + side * 10.95, y);
+                if (i === 0 && winding > 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+              }
+            }
+            ctx.closePath();
+            ctx.fill("nonzero");
+          }
+        }
+
+        // A hand-drawn underline under the payoff, in cf's ink.
+        function drawInk() {
+          const b = document.getElementById("payoff").getBoundingClientRect();
+          const x0 = b.left + 4;
+          const x1 = b.right - 2;
+          const y = b.bottom - 6;
+          const pts = [];
+          for (let i = 0; i <= 40; i++) {
+            const u = i / 40;
+            pts.push([x0 + (x1 - x0) * u, y + 3 * Math.sin(u * PI * 1.3) - 5 * u + 1.5 * Math.sin(u * PI * 4.1)]);
+          }
+          let dPath = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+          for (let i = 1; i < pts.length; i++) dPath += ` L${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)}`;
+          document.getElementById("ink-under").setAttribute("d", dPath);
+        }
+
+        const ready = document.fonts ? Promise.all([document.fonts.load('520 68px "InterV"'), document.fonts.ready]) : Promise.resolve();
+        ready.then(() => {
+          const ctx = document.getElementById("face").getContext("2d");
+          drawNotch(ctx);
+          const mark = document.getElementById("mark").getBoundingClientRect();
+          drawEyes(ctx, { x: mark.left + mark.width * 0.5, y: mark.top + mark.height * 0.55 });
+          drawInk();
+        });
+      })();
+    </script>
+  </body>
+</html>
