@@ -1,5 +1,7 @@
 # Performance
 
+How the numbers in the [README](../../README.md) are measured. Architecture and the other checks are in [development](../development.md), practical notes in [docs](../README.md).
+
 One benchmark measures what a recording costs: CPU while recording, time from the stop command to a clip on the clipboard, time to start, and file size. Run it with:
 
 ```sh
@@ -86,3 +88,37 @@ Not measured:
 **CPU** is the process's user and system time over the 24-second window, minus the threads that generate the input. It is shown as a share of one core. Ordinary thread names attribute it: `capture` is the worker, the filter's own CPU time is counted on that thread, and `com.apple.*` threads are listed by name in the JSON. In profiles on this machine the worker mostly ran on efficiency cores.
 
 No real recording was measured, because that would capture a real screen.
+
+## README numbers
+
+- **Stop to clipboard, 26 ms:** the median of the middle run in [after.json](after.json) (26.32 ms). It includes the clipboard write, unlike the writer timings below.
+- **Recording CPU, 7%:** the same run, under a continuously scrolling synthetic screen. See [what is real and what is synthetic](#what-is-real-and-what-is-synthetic).
+- **Idle memory, 65 MB:** from a one-off check, see [idle use](#idle-use). It is not part of the benchmark.
+
+## Clip sizes
+
+| Recording | MP4 size |
+| --- | ---: |
+| 14 seconds of talking and drawing | 502 KB |
+| 1 minute | About 1.5 MB |
+| 5 minutes of mixed activity | 6.4 MB |
+
+The benchmark's 30-second clip is also about 1.5 MB, twice that rate, because its screen scrolls on every frame.
+
+cƒ targets under 50 MB for 30 minutes. Dense motion can cost detail or frames, and the file can still exceed the target. cƒ keeps oversized clips and shows a warning.
+
+## Long recordings
+
+`scripts/verify.sh long` generates a grid and a tone. The mixed recordings alternate still frames, pointer gestures and scrolling. The continuous scroll keeps the grid and texture moving.
+
+| 30-minute synthetic recording | MP4 size | Time to finish writing |
+| --- | ---: | ---: |
+| Mixed, HEVC | 39.08 MB | 24.1 ms |
+| Mixed, H.264 | 44.77 MB | 6.4 ms |
+| Continuous scroll, HEVC | 45.42 MB | 9.6 ms |
+
+The last column measures only the writer's final step, not the full stop to clipboard. In a separate live check on an earlier build, 49.6 ms elapsed from pressing **Control+F** to the finished file. Clipboard copying and transcription were off.
+
+## Idle use
+
+Ready and idle on a Mac with two displays, cƒ used about 1.5% of one CPU core and 65 MB of memory. This was a one-off live check, not part of the benchmark.
