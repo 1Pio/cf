@@ -452,7 +452,7 @@ pub fn open(
         let excluded = exclude_self(&content)?;
         let displays = unsafe { content.displays() };
         let ids: Vec<_> = streams.displays().collect();
-        let host = microphone_host(&ids, |id| CGDisplayIsBuiltin(id), CGMainDisplayID());
+        let host = microphone_host(&ids, CGDisplayIsBuiltin, CGMainDisplayID());
         for &(id, _, _) in &streams.topology {
             let screen = displays
                 .iter()
