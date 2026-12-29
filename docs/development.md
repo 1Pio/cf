@@ -34,4 +34,4 @@ Rehearsal, window exclusion and live hardware checks are in the [verification gu
 
 ## CI
 
-[CI](../.github/workflows/ci.yml) runs `cargo fmt --check`, Clippy with warnings denied, the unit tests and an ad hoc signed app build on macOS 15. Hosted runners have no hardware HEVC encoder, microphone or display, so the encoder and device checks stay in `scripts/verify.sh`.
+[CI](../.github/workflows/ci.yml) runs `cargo fmt --check`, Clippy with warnings denied, the unit tests and an ad hoc signed app build on macOS 15. Hosted runners have no hardware HEVC encoder, microphone or display, so the encoder and device checks stay in `scripts/verify.sh`. When GitHub has no Mac free, it fails a run after 15 minutes. [Retry](../.github/workflows/retry.yml) starts such a run again, up to three times.
